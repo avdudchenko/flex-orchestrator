@@ -39,7 +39,7 @@ from flexorchestrator.inputs.scopes import grids_of, targets
 _MARGIN = pd.Timedelta(days=1)
 _ALIGNMENT = (
     "timezone",
-    "stamps",
+    "timestamp",
     "resample",
     "gaps",
     "limit",
@@ -176,7 +176,7 @@ def _entry(
         if scope:
             record["scope"] = scope
         record["window"] = window
-        record["stamps"] = entry.stamps
+        record["timestamp"] = entry.timestamp
         record["timezone"] = entry.timezone
         record["filled"] = filled
         record["data_hash"] = _hash(found)
@@ -290,7 +290,7 @@ def _series(
 ) -> tuple[list[float], int]:
     step = _step(grid)
     agg = (entry.resample or InputResample()).agg
-    ends = entry.stamps == "end"
+    ends = entry.timestamp == "end"
     if agg == "sum":
         series = _split(series, step, ends, entry)
     # Each bin is labelled by its step's start, as flex-pse stamps a step:
@@ -329,7 +329,7 @@ def _split(
 ) -> pd.Series:
     """Spread amounts coarser than ``step`` evenly over the steps they cover.
 
-    A sample stands for the period that ends at its stamp (``stamps: end``)
+    A sample stands for the period that ends at its stamp (``timestamp: end``)
     or starts at it (``start``); its amount is split into one equal part per
     step of that period, so a sum over any steps keeps the total.
     """
@@ -356,7 +356,7 @@ def _split(
 
 def _reduce(series: pd.Series, entry: ModelInput, start: Any, end: Any) -> float:
     if start is not None:
-        if entry.stamps == "end":
+        if entry.timestamp == "end":
             series = series[(series.index > start) & (series.index <= end)]
         else:
             series = series[(series.index >= start) & (series.index < end)]

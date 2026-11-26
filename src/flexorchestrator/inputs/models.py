@@ -19,13 +19,13 @@ from flexorchestrator.fitting.models import Selector, _Strict
 Agg = Literal["mean", "sum", "min", "max", "median", "first", "last"]
 Gaps = Literal["interpolate", "ffill", "zero", "error"]
 Reduce = Literal["mean", "last", "first", "min", "max", "median"]
-Stamps = Literal["end", "start"]
+TimestampMark = Literal["end", "start"]
 
 
 class InputResample(_Strict):
     """How the samples in one time step combine.
 
-    Which samples a step takes is set by the entry's ``stamps``. With
+    Which samples a step takes is set by the entry's ``timestamp``. With
     ``agg: sum`` and data coarser than the steps (hourly kWh on 15-minute
     steps), each sample's amount is split evenly over the steps its period
     covers. That needs the data's spacing to be a whole number of steps.
@@ -46,16 +46,19 @@ class ModelInput(Selector):
             clock, so stored UTC timestamps are converted to it before they're
             lined up with the model's (naive) time steps. ``UTC`` by default:
             data stored in UTC means a model in UTC.
-        stamps: What a sample's timestamp marks: the ``end`` (the default)
-            or the ``start`` of the period its value describes. flex-pse
-            stamps a step by its start (the step stamped 17:00 runs 17:00 to
-            18:00), so with ``end`` the step stamped ``t`` takes the samples
-            stamped in ``(t, t + dt]`` and with ``start`` those in
-            ``[t, t + dt)``. ``end`` fits measured data: an instantaneous
-            reading, or an average over the period just ended (meters,
-            SCADA, historians, hour-ending prices). ``start`` fits data
-            stamped like flex-pse: Green Button interval data, a flex-pse
-            schedule or export. It applies to ``reduce`` too.
+        timestamp: What a sample's timestamp marks: the ``end`` or the
+            ``start`` of the period its value describes. flex-pse stamps a
+            step by its start (the step stamped 17:00 runs 17:00 to 18:00),
+            so with ``end`` the step stamped ``t`` takes the samples stamped
+            in ``(t, t + dt]`` and with ``start`` those in ``[t, t + dt)``.
+            ``end`` fits measured data: an instantaneous reading, or an
+            average over the period just ended (meters, SCADA, historians,
+            hour-ending prices). ``start`` fits data stamped like flex-pse:
+            Green Button interval data, or a stored flex-pse result read
+            onto the same steps (each value returns to its own index, rates
+            and states alike). Unset, it's ``start`` for a ``result``
+            selector and ``end`` for anything else. It applies to ``reduce``
+            too.
         resample: How the samples in one time step combine; ``mean`` by
             default.
         gaps: A time step with no value is filled by ``interpolate`` (in
@@ -75,7 +78,7 @@ class ModelInput(Selector):
     """
 
     timezone: str = "UTC"
-    stamps: Stamps = "end"
+    timestamp: TimestampMark | None = None
     resample: InputResample | None = None
     gaps: Gaps = "interpolate"
     limit: int | None = Field(default=None, ge=1)
@@ -101,6 +104,13 @@ class ModelInput(Selector):
             except ValueError as exc:
                 raise ValueError(f"offset {value!r} isn't a duration") from exc
         return value
+
+    @model_validator(mode="after")
+    def _default_timestamp(self) -> "ModelInput":
+        # A stored result carries its time block's stamps: each step's start.
+        if self.timestamp is None:
+            self.timestamp = "start" if self.result is not None else "end"
+        return self
 
     @model_validator(mode="after")
     def _reduce_alone(self) -> "ModelInput":

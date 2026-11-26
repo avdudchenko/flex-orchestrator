@@ -90,7 +90,7 @@ def _(mo):
     - **`rename`**: the model variable each column sets, by its path.
     - **How to line it up** with the model's time steps: which window to
       read (`offset`, `timezone`, `data_years`), what the data's timestamps
-      mark (`stamps`), how samples become one value per step (`resample`),
+      mark (`timestamp`), how samples become one value per step (`resample`),
       and how missing steps are filled (`gaps`, `limit`). Or `reduce`, for
       one number.
 
@@ -312,17 +312,19 @@ def _(mo):
 
     Measured data is usually stamped the other way. A reading at 10:00 is
     either the value at that instant or the average over the period that
-    just ended, so it describes what happened **before** 10:00. **`stamps`**
+    just ended, so it describes what happened **before** 10:00. **`timestamp`**
     says which:
 
-    | `stamps` | A sample stamped `T` covers | Typical data |
+    | `timestamp` | A sample stamped `T` covers | Typical data |
     | --- | --- | --- |
     | `end` (the default) | the period ending at `T` | meters, SCADA, historians |
-    | `start` | the period starting at `T` | Green Button, flex-pse exports |
+    | `start` | the period starting at `T` | Green Button, a stored result |
 
     With `end`, the step stamped `t` takes the samples stamped after `t`, up
     to `t + dt`; with `start`, those from `t` up to before `t + dt`. Market
-    prices labelled "hour ending" are `end` too.
+    prices labelled "hour ending" are `end` too. A `result` selector reads a
+    stored flex-pse result, which is stamped by each step's start, so it
+    defaults to `start`.
 
     So with `end`, an hourly average stamped 11:00 sets the 10:00 step. Read
     as `start`, it would set the 11:00 step, and the whole series would land
@@ -380,22 +382,24 @@ def _(mo):
         value="mean",
         label="resample.agg",
     )
-    stamps = mo.ui.radio(["end", "start"], value="end", label="stamps", inline=True)
+    timestamp = mo.ui.radio(
+        ["end", "start"], value="end", label="timestamp", inline=True
+    )
     gaps = mo.ui.dropdown(
         ["interpolate", "ffill", "zero", "error"], value="interpolate", label="gaps"
     )
-    mo.hstack([stamps, agg, gaps], justify="start", gap=2)
-    return agg, gaps, stamps
+    mo.hstack([timestamp, agg, gaps], justify="start", gap=2)
+    return agg, gaps, timestamp
 
 
 @app.cell
-def _(ModelInputError, agg, gaps, mo, orch, stamps):
+def _(ModelInputError, agg, gaps, mo, orch, timestamp):
     meter_entry = {
         "dataset": "ro_meter_15min",
         "columns": ["permeate"],
         "rename": {"permeate": "plant.ro.permeate"},
         "offset": "-30D",
-        "stamps": stamps.value,
+        "timestamp": timestamp.value,
         "resample": {"agg": agg.value},
         "gaps": gaps.value,
     }
@@ -417,7 +421,7 @@ def _(aligned, alt, meter, meter_entry, mo, naive, pd):
     mo.stop(aligned is None)
     _shift = pd.Timedelta(days=30)
     _steps = pd.date_range("2025-07-08", periods=48, freq="h")
-    _ends = meter_entry["stamps"] == "end"
+    _ends = meter_entry["timestamp"] == "end"
     _values = aligned.values["plant.ro.permeate"]["value"]
     # A step is filled when its interval holds no sample.
     _samples = naive(meter.index) + _shift
@@ -483,7 +487,7 @@ def _(aligned, alt, meter, meter_entry, mo, naive, pd):
             (_dots + _line + _filled).properties(
                 width=620,
                 height=260,
-                title=f"stamps: {meter_entry['stamps']}, agg: "
+                title=f"timestamp: {meter_entry['timestamp']}, agg: "
                 f"{meter_entry['resample']['agg']}, gaps: {meter_entry['gaps']}",
             ),
             mo.md(
@@ -500,7 +504,7 @@ def _(aligned, alt, meter, meter_entry, mo, naive, pd):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    With `stamps: end`, right for this meter, the outage empties the 10:00,
+    With `timestamp: end`, right for this meter, the outage empties the 10:00,
     11:00 and 12:00 steps: the three hours it covers. Read as `start`, the
     10:00 step takes the sample stamped 10:00, which covers 09:45 to 10:00,
     and the 13:00 sample lands on the 13:00 step, so only 11:00 and 12:00
@@ -509,11 +513,11 @@ def _(mo):
     drops the flow to nothing.
 
     **`reduce`** sets a variable to one number instead: a statistic of the
-    data over the model's horizon (with `stamps: end`, the samples stamped
+    data over the model's horizon (with `timestamp: end`, the samples stamped
     after its start, up to its end). It suits a parameter that doesn't vary
     over time, such as a membrane's measured specific energy. For an initial
     level, the reading taken when the horizon starts, use `reduce: first`
-    with `stamps: start`: an instant reading ends one period and starts the
+    with `timestamp: start`: an instant reading ends one period and starts the
     next.
     """)
     return

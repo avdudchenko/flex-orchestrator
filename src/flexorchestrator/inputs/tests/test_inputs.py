@@ -24,7 +24,7 @@ def stored(orch):
     """``ops``: hourly demand 0, 1, 2, ... (m^3/hr) and a unitless count.
 
     Each value is stamped at the start of its hour, so the entries here read it
-    with ``stamps: start``; the ``end`` default has its own tests.
+    with ``timestamp: start``; the ``end`` default has its own tests.
     """
     frame = pd.DataFrame(
         {"demand": np.arange(72.0), "count": np.arange(72.0) * 10}, HOURS
@@ -34,7 +34,7 @@ def stored(orch):
 
 
 def entry(**fields):
-    fields.setdefault("stamps", "start")
+    fields.setdefault("timestamp", "start")
     return ModelInput(dataset="ops", columns=["demand"], **fields)
 
 
@@ -59,7 +59,7 @@ def test_hourly_data_fills_every_step(stored):
 def test_a_column_without_a_unit_is_a_plain_list(stored):
     found = resolve(
         stored,
-        [ModelInput(dataset="ops", stamps="start", columns=["count"], gaps="ffill")],
+        [ModelInput(dataset="ops", timestamp="start", columns=["count"], gaps="ffill")],
         GRID,
     )
     assert found.values["count"] == [240.0] * 4 + [250.0] * 4
@@ -72,14 +72,14 @@ def test_the_facility_time_zone(stored):
 
 
 def test_daylight_saving_days(orch):
-    stamps = pd.date_range("2025-03-08", "2025-11-04", freq="h", tz="UTC")
+    times = pd.date_range("2025-03-08", "2025-11-04", freq="h", tz="UTC")
     orch.store_data(
-        "dst", pd.DataFrame({"v": np.arange(len(stamps), dtype=float)}, stamps)
+        "dst", pd.DataFrame({"v": np.arange(len(times), dtype=float)}, times)
     )
     zone = "America/Los_Angeles"
     spring = pd.date_range("2025-03-09", periods=24, freq="h")
     found = resolve(
-        orch, [ModelInput(dataset="dst", stamps="start", timezone=zone)], spring
+        orch, [ModelInput(dataset="dst", timestamp="start", timezone=zone)], spring
     )
     values = found.values["v"]
     # 02:00 doesn't exist that day: interpolated between 01:00 and 03:00.
@@ -87,7 +87,7 @@ def test_daylight_saving_days(orch):
     assert found.provenance[0]["filled"] == {"v": 1}
     autumn = pd.date_range("2025-11-02", periods=24, freq="h")
     found = resolve(
-        orch, [ModelInput(dataset="dst", stamps="start", timezone=zone)], autumn
+        orch, [ModelInput(dataset="dst", timestamp="start", timezone=zone)], autumn
     )
     values = found.values["v"]
     # 01:00 happens twice; its two samples average into one step.
@@ -104,40 +104,44 @@ def test_resample_aggregates_onto_a_coarser_step(stored):
 
 
 @pytest.mark.unit
-def test_end_stamps_are_the_default():
-    assert ModelInput(dataset="ops").stamps == "end"
+def test_end_stamps_are_the_default_except_for_results():
+    assert ModelInput(dataset="ops").timestamp == "end"
+    assert ModelInput(streams=[{"source_id": "s", "ref_name": "a"}]).timestamp == "end"
+    # A stored result is stamped like flex-pse, by each step's start.
+    assert ModelInput(result="base", keys=["x"]).timestamp == "start"
+    assert ModelInput(result="base", keys=["x"], timestamp="end").timestamp == "end"
 
 
 def test_an_end_stamped_sample_belongs_to_the_step_before_it(stored):
     grid = pd.date_range("2025-07-08", periods=2, freq="4h")
-    found = resolve(stored, [entry(stamps="end")], grid)
+    found = resolve(stored, [entry(timestamp="end")], grid)
     # The 00:00 step (00:00 to 04:00) takes the samples stamped 01:00 to
     # 04:00 (25, 26, 27, 28): each ends a period inside the step.
     assert found.values["demand"]["value"] == [26.5, 30.5]
     record = found.provenance[0]
-    assert record["stamps"] == "end"
+    assert record["timestamp"] == "end"
     assert record["window"] == {
         "start": "2025-07-08 00:00:00",
         "end": "2025-07-08 08:00:00",
     }
-    total = resolve(stored, [entry(stamps="end", resample={"agg": "sum"})], grid)
+    total = resolve(stored, [entry(timestamp="end", resample={"agg": "sum"})], grid)
     assert total.values["demand"]["value"] == [106.0, 122.0]
     # On steps as long as the data's, a sample lands one step back.
     hourly = pd.date_range("2025-07-08", periods=3, freq="h")
-    found = resolve(stored, [entry(stamps="end")], hourly)
+    found = resolve(stored, [entry(timestamp="end")], hourly)
     assert found.values["demand"]["value"] == [25.0, 26.0, 27.0]
 
 
 def test_end_stamps_reduce_over_the_periods_ending_in_the_horizon(stored):
     # The horizon runs 00:00 to 02:00: the samples stamped 01:00 and 02:00.
-    first = resolve(stored, [entry(stamps="end", reduce="first")], GRID)
-    mean = resolve(stored, [entry(stamps="end", reduce="mean")], GRID)
+    first = resolve(stored, [entry(timestamp="end", reduce="first")], GRID)
+    mean = resolve(stored, [entry(timestamp="end", reduce="mean")], GRID)
     assert first.values["demand"]["value"] == 25.0
     assert mean.values["demand"]["value"] == 25.5
 
 
 @pytest.mark.parametrize(
-    ("stamps", "expected"),
+    ("timestamp", "expected"),
     [
         # The sample at 00:00 (24) covers 00:00 to 01:00: a quarter on each step.
         ("start", [6.0] * 4 + [6.25] * 4),
@@ -145,9 +149,9 @@ def test_end_stamps_reduce_over_the_periods_ending_in_the_horizon(stored):
         ("end", [6.25] * 4 + [6.5] * 4),
     ],
 )
-def test_a_sum_of_coarser_data_is_split_over_the_steps(stored, stamps, expected):
+def test_a_sum_of_coarser_data_is_split_over_the_steps(stored, timestamp, expected):
     resample = {"agg": "sum"}
-    found = resolve(stored, [entry(stamps=stamps, resample=resample)], GRID)
+    found = resolve(stored, [entry(timestamp=timestamp, resample=resample)], GRID)
     assert found.values["demand"]["value"] == expected
     assert found.provenance[0]["filled"] == {"demand": 0}
 
@@ -253,7 +257,7 @@ def test_each_distinct_selection_is_read_once(stored, monkeypatch):
         ({"reduce": "last", "gaps": "zero"}, "don't apply"),
         ({"limit": 0}, "greater than or equal to 1"),
         ({"gaps": "guess"}, "Input should be"),
-        ({"stamps": "middle"}, "Input should be"),
+        ({"timestamp": "middle"}, "Input should be"),
     ],
 )
 @pytest.mark.unit
@@ -299,7 +303,10 @@ def test_a_path_belongs_to_the_nearest_time_block_above_it():
 
 def test_each_path_is_lined_up_with_its_own_time_block(stored):
     count = ModelInput(
-        dataset="ops", stamps="start", columns=["count"], rename={"count": "plant_b.c"}
+        dataset="ops",
+        timestamp="start",
+        columns=["count"],
+        rename={"count": "plant_b.c"},
     )
     found = resolve(stored, [entry(rename={"demand": "plant_a.d"}), count], TWO)
     assert found.values["plant_a.d"]["value"][:2] == [24.0, 24.25]

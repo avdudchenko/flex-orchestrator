@@ -43,7 +43,7 @@ def test_a_study_takes_the_pump_flow_from_a_dataset(orch, demo_spec):
     orch.store_model_spec("demo", demo_spec)
     pump = {
         "dataset": "pump",
-        "stamps": "start",
+        "timestamp": "start",
         "columns": ["flow"],
         "rename": {"flow": FLOW},
     }
@@ -70,6 +70,10 @@ def test_a_study_takes_the_pump_flow_from_a_dataset(orch, demo_spec):
     yesterday = orch.result("yesterday").to_pandas()[FLOW].tolist()
     assert today == [3.0, 3.25, 3.5, 3.75, 4.0, 4.25]
     assert yesterday == [v + 1.0 for v in today]
+    # Read back from the stored result, each value returns to its own step.
+    again = orch.resolve_model_inputs("demo", [{"result": "today", "keys": [FLOW]}])
+    assert again.values[FLOW]["value"] == today
+    assert again.provenance[0]["timestamp"] == "start"
     [record] = orch.result("yesterday").model_inputs
     assert record["window"]["start"] == "2025-07-07 00:00:00"
     assert record["resolved"]["run_id"] == orch._latest("pump", "data").run_id
@@ -111,7 +115,7 @@ def test_streams_set_the_pump_flow_on_acquirium(
     def line(name):
         return {
             "streams": [{"source_id": historian, "ref_name": name}],
-            "stamps": "start",
+            "timestamp": "start",
             "rename": {"*": FLOW},
         }
 
@@ -183,7 +187,7 @@ def test_each_plant_takes_data_over_its_own_time_block():
 
     orch = memory_orchestrator(hooks=DEFAULT_HOOKS)
     orch.store_data("meter", pd.DataFrame({"flow": np.arange(48.0)}, HOURS))
-    meter = {"dataset": "meter", "stamps": "start", "columns": ["flow"]}
+    meter = {"dataset": "meter", "timestamp": "start", "columns": ["flow"]}
     a, b = model.plant_a, model.plant_b
     # 8 July 00:00 is hour 24 of the data.
     found = orch.apply_model_inputs(

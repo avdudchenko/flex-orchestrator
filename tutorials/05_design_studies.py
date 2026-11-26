@@ -343,7 +343,7 @@ def _(mo):
     samples in each hour, averaged (`resample: {agg: mean}`). The result
     records where every value came from (`result.model_inputs`) and the
     values fixed (`result.overrides`). *Tutorial 2* covers the other ways to
-    line data up: `stamps` (what a timestamp marks), `agg`, `gaps` and
+    line data up: `timestamp` (what a timestamp marks), `agg`, `gaps` and
     `reduce`.
     """)
     return

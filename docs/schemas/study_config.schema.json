@@ -607,7 +607,7 @@
     },
     "InputResample": {
       "additionalProperties": false,
-      "description": "How the samples in one time step combine.\n\nWhich samples a step takes is set by the entry's ``stamps``. With\n``agg: sum`` and data coarser than the steps (hourly kWh on 15-minute\nsteps), each sample's amount is split evenly over the steps its period\ncovers. That needs the data's spacing to be a whole number of steps.\n\nAttributes:\n    agg: How the samples in one step combine.",
+      "description": "How the samples in one time step combine.\n\nWhich samples a step takes is set by the entry's ``timestamp``. With\n``agg: sum`` and data coarser than the steps (hourly kWh on 15-minute\nsteps), each sample's amount is split evenly over the steps its period\ncovers. That needs the data's spacing to be a whole number of steps.\n\nAttributes:\n    agg: How the samples in one step combine.",
       "properties": {
         "agg": {
           "default": "mean",
@@ -653,7 +653,7 @@
     },
     "ModelInput": {
       "additionalProperties": false,
-      "description": "One ``model_inputs`` entry: a selector, then its alignment.\n\nAttributes:\n    timezone: The facility's time zone (an IANA name such as\n        ``\"America/Los_Angeles\"``). The model runs on that site's wall\n        clock, so stored UTC timestamps are converted to it before they're\n        lined up with the model's (naive) time steps. ``UTC`` by default:\n        data stored in UTC means a model in UTC.\n    stamps: What a sample's timestamp marks: the ``end`` (the default)\n        or the ``start`` of the period its value describes. flex-pse\n        stamps a step by its start (the step stamped 17:00 runs 17:00 to\n        18:00), so with ``end`` the step stamped ``t`` takes the samples\n        stamped in ``(t, t + dt]`` and with ``start`` those in\n        ``[t, t + dt)``. ``end`` fits measured data: an instantaneous\n        reading, or an average over the period just ended (meters,\n        SCADA, historians, hour-ending prices). ``start`` fits data\n        stamped like flex-pse: Green Button interval data, a flex-pse\n        schedule or export. It applies to ``reduce`` too.\n    resample: How the samples in one time step combine; ``mean`` by\n        default.\n    gaps: A time step with no value is filled by ``interpolate`` (in\n        time, the default), ``ffill`` (the last value carried forward) or\n        ``zero``; ``error`` refuses any gap.\n    limit: The longest run of missing steps ``interpolate`` or ``ffill``\n        fills; a longer one fails.\n    reduce: Set the variable to one number instead of a series: this\n        statistic of the data over the model's horizon.\n    offset: Read the data this far from the model's horizon, as a pandas\n        offset (``\"-365D\"``: last year's data for this horizon).\n    data_years: ``{modeled year: data year}``: a horizon in a modeled year\n        reads the same calendar dates in the data year, before ``offset``.\n        A design study's 2035 horizons can read 2025's data with\n        ``{2035: 2025}``. A year not listed reads its own dates. A modeled\n        29 February reads 28 February when the data year has none.",
+      "description": "One ``model_inputs`` entry: a selector, then its alignment.\n\nAttributes:\n    timezone: The facility's time zone (an IANA name such as\n        ``\"America/Los_Angeles\"``). The model runs on that site's wall\n        clock, so stored UTC timestamps are converted to it before they're\n        lined up with the model's (naive) time steps. ``UTC`` by default:\n        data stored in UTC means a model in UTC.\n    timestamp: What a sample's timestamp marks: the ``end`` or the\n        ``start`` of the period its value describes. flex-pse stamps a\n        step by its start (the step stamped 17:00 runs 17:00 to 18:00),\n        so with ``end`` the step stamped ``t`` takes the samples stamped\n        in ``(t, t + dt]`` and with ``start`` those in ``[t, t + dt)``.\n        ``end`` fits measured data: an instantaneous reading, or an\n        average over the period just ended (meters, SCADA, historians,\n        hour-ending prices). ``start`` fits data stamped like flex-pse:\n        Green Button interval data, or a stored flex-pse result read\n        onto the same steps (each value returns to its own index, rates\n        and states alike). Unset, it's ``start`` for a ``result``\n        selector and ``end`` for anything else. It applies to ``reduce``\n        too.\n    resample: How the samples in one time step combine; ``mean`` by\n        default.\n    gaps: A time step with no value is filled by ``interpolate`` (in\n        time, the default), ``ffill`` (the last value carried forward) or\n        ``zero``; ``error`` refuses any gap.\n    limit: The longest run of missing steps ``interpolate`` or ``ffill``\n        fills; a longer one fails.\n    reduce: Set the variable to one number instead of a series: this\n        statistic of the data over the model's horizon.\n    offset: Read the data this far from the model's horizon, as a pandas\n        offset (``\"-365D\"``: last year's data for this horizon).\n    data_years: ``{modeled year: data year}``: a horizon in a modeled year\n        reads the same calendar dates in the data year, before ``offset``.\n        A design study's 2035 horizons can read 2025's data with\n        ``{2035: 2025}``. A year not listed reads its own dates. A modeled\n        29 February reads 28 February when the data year has none.",
       "properties": {
         "columns": {
           "anyOf": [
@@ -850,15 +850,6 @@
           "default": null,
           "title": "Sparql"
         },
-        "stamps": {
-          "default": "end",
-          "enum": [
-            "end",
-            "start"
-          ],
-          "title": "Stamps",
-          "type": "string"
-        },
         "start": {
           "anyOf": [
             {
@@ -898,6 +889,22 @@
           ],
           "default": null,
           "title": "Study"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "enum": [
+                "end",
+                "start"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
         },
         "timezone": {
           "default": "UTC",

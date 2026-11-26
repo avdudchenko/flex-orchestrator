@@ -184,7 +184,7 @@ def load_input(**fields):
     """The pump load from the meter, its 2025 data read for both modeled years."""
     return {
         "dataset": "meter",
-        "stamps": "start",  # meter() stamps each hour at its start
+        "timestamp": "start",  # meter() stamps each hour at its start
         "columns": ["flow"],
         "rename": {"flow": LOAD_PATH},
         "data_years": {2030: 2025, 2035: 2025},
@@ -582,7 +582,7 @@ def test_each_year_takes_its_own_projection(memory_orch):
     entries = [
         {
             "dataset": f"projection_{year}",
-            "stamps": "start",
+            "timestamp": "start",
             "columns": ["flow"],
             "rename": {"flow": f"horizon[{year},*].{LOAD_PATH}"},
         }

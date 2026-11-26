@@ -49,7 +49,7 @@ HOOKS = HookSet(
 )
 DEMAND = {
     "dataset": "ops",
-    "stamps": "start",
+    "timestamp": "start",
     "columns": ["demand"],
     "rename": {"demand": "plant.d"},
 }
@@ -62,7 +62,7 @@ LINES = {
             "inputs": [
                 {
                     "dataset": "ops",
-                    "stamps": "start",
+                    "timestamp": "start",
                     "columns": ["feed_a"],
                     "rename": {"feed_a": "plant.f"},
                 }
@@ -73,7 +73,7 @@ LINES = {
             "inputs": [
                 {
                     "dataset": "ops",
-                    "stamps": "start",
+                    "timestamp": "start",
                     "columns": ["feed_b"],
                     "rename": {"feed_b": "plant.f"},
                 },
@@ -139,7 +139,7 @@ def test_cases_set_model_inputs_too(orch):
         "model_inputs": [
             {
                 "dataset": "ops",
-                "stamps": "start",
+                "timestamp": "start",
                 "columns": ["feed_b"],
                 "rename": {"feed_b": "plant.f"},
             }
@@ -218,7 +218,7 @@ def test_inputs_applied_to_a_built_model(orch):
     assert model.applied["plant.d"]["value"] == [24.0, 25.0, 26.0]
     feed = {
         "dataset": "ops",
-        "stamps": "start",
+        "timestamp": "start",
         "columns": ["feed_a"],
         "rename": {"feed_a": "plant.f"},
     }

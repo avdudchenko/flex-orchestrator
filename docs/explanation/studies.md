@@ -118,12 +118,12 @@ stamped 16:00 through 20:00.
 Measured data is usually stamped the other way: a reading at 17:00 is the
 value at that instant, or the average over the period that just ended. It
 describes 16:00 to 17:00, the step flex-pse stamps 16:00. A model input's
-`stamps` says which the data does:
+`timestamp` says which the data does:
 
-| `stamps` | A sample stamped `T` describes | The step stamped `t` takes | Typical data |
+| `timestamp` | A sample stamped `T` describes | The step stamped `t` takes | Typical data |
 | --- | --- | --- | --- |
-| `end` (default) | the period ending at `T` | samples stamped in `(t, t + dt]` | meters, SCADA, historians, hour-ending market prices |
-| `start` | the period starting at `T` | samples stamped in `[t, t + dt)` | Green Button interval data, a flex-pse schedule or export |
+| `end` (default for data and streams) | the period ending at `T` | samples stamped in `(t, t + dt]` | meters, SCADA, historians, hour-ending market prices |
+| `start` (default for a `result`) | the period starting at `T` | samples stamped in `[t, t + dt)` | Green Button interval data, a stored flex-pse result |
 
 The samples a step takes are then combined with `resample.agg` (`mean` by
 default; `sum`, `min`, `max`, `median`, `first` or `last`):
@@ -137,11 +137,15 @@ model_inputs:
   - dataset: green_button                    # stamped at each interval's start
     columns: [energy]
     rename: {energy: plant.energy}
-    stamps: start
+    timestamp: start
     resample: {agg: sum}                     # kWh per interval: total it
 ```
 
-- **Get `stamps` wrong and everything is a step late or early.** Hour-ending
+- **A stored result** carries its time block's stamps, each step's start, so a
+  `result` selector reads it with `start`: read onto the same steps, every
+  value returns to its own index, rates and states alike. (A state stamped
+  17:00 in a result is the level at 18:00, the end of that step.)
+- **Get `timestamp` wrong and everything is a step late or early.** Hour-ending
   data read as `start` lands an hour late against the tariff: a plant that
   stopped at 16:00 still looks like it ran through the first peak hour.
 - **Data coarser than the steps.** A step with no sample is filled by `gaps`
@@ -152,10 +156,10 @@ model_inputs:
 - **`reduce`** takes the samples the horizon's steps would: with `end`, those
   stamped after the horizon's start, up to its end. For an initial level, the
   reading taken as the horizon starts, use `reduce: first` with
-  `stamps: start`.
+  `timestamp: start`.
 - **The recorded window** is in the plant's wall clock (the entry's
   `timezone`), like the model's time steps, not in UTC. Each record also
-  keeps the entry's `stamps`.
+  keeps the entry's `timestamp`.
 
 ### Models with several time blocks
 
