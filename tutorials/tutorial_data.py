@@ -22,7 +22,8 @@ def metered_demand() -> pd.DataFrame:
     base = np.where(time.month == 7, 35.0, 25.0)
     daily = 8 * np.sin(2 * np.pi * (time.hour + time.minute / 60 - 8) / 24)
     flow = base + daily + rng.normal(0, 1, len(time))
-    return pd.DataFrame({"flow": flow}, time)
+    # Like most meters, each reading is stamped at the end of its 15 minutes.
+    return pd.DataFrame({"flow": flow}, time + pd.Timedelta("15min"))
 
 
 def projection(metered: pd.DataFrame, year: int, growth: float) -> pd.DataFrame:
@@ -67,10 +68,11 @@ def operating_data(noise: float = 0.02, seed: int = 0) -> pd.DataFrame:
     """A month (June 2025) of hourly RO data: power = sec(permeate) * permeate.
 
     The permeate is spread over 30 to 150 m^3/hr; the power has ``noise``
-    (relative) on it.
+    (relative) on it. Like a historian's hourly averages, each row is stamped
+    at the end of its hour: 01:00 is 00:00 to 01:00.
     """
     rng = np.random.default_rng(seed)
-    time = pd.date_range("2025-06-01", periods=30 * 24, freq="h", tz="UTC")
+    time = pd.date_range("2025-06-01 01:00", periods=30 * 24, freq="h", tz="UTC")
     permeate = rng.uniform(30, 150, len(time))
     power = sec(permeate) * permeate * rng.normal(1, noise, len(time))
     return pd.DataFrame({"permeate": permeate, "power_electrical": power}, time)

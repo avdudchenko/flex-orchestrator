@@ -89,9 +89,10 @@ def _(mo):
       chosen the same way as a surrogate fit's data.
     - **`rename`**: the model variable each column sets, by its path.
     - **How to line it up** with the model's time steps: which window to
-      read (`offset`, `timezone`, `data_years`), how samples become one
-      value per step (`resample`), and how missing steps are filled
-      (`gaps`, `limit`). Or `reduce`, for one number.
+      read (`offset`, `timezone`, `data_years`), what the data's timestamps
+      mark (`stamps`), how samples become one value per step (`resample`),
+      and how missing steps are filled (`gaps`, `limit`). Or `reduce`, for
+      one number.
 
     This entry fixes the RO's permeate flow to what the plant recorded 30
     days before the model's horizon:
@@ -118,9 +119,10 @@ def _(mo):
     ## 2. The stored data and the model's horizon
 
     The orchestrator stores in a folder here (`FileBackend`); with Acquirium,
-    only the `Orchestrator(...)` line changes. We store a month of the RO's
+    only the `Orchestrator(...)` line changes.     We store a month of the RO's
     hourly operating data, its permeate flow and power, and the plant's
-    model spec, emitted from the flex-pse model.
+    model spec, emitted from the flex-pse model. Like a historian's, each
+    hourly value is the average over the hour that ends at its timestamp.
     """)
     return
 
@@ -303,10 +305,33 @@ def _(mo):
     mo.md(r"""
     ## 4. Lining data up with the time steps
 
-    Stored data is rarely at the model's time steps. To show the rules, here
-    is the plant's permeate every 15 minutes on 8 June, with a three-hour
-    outage, 10:00 to 13:00, where the meter recorded nothing. The model's
-    hourly steps are fed from it:
+    flex-pse stamps a time step by its **start**: the step stamped 10:00
+    runs from 10:00 to 11:00, its power or flow holds over that hour, and a
+    level (tank volume, state of charge) is the level at its end, 11:00. See
+    flex-pse's *Time points, periods, and measured data* page.
+
+    Measured data is usually stamped the other way. A reading at 10:00 is
+    either the value at that instant or the average over the period that
+    just ended, so it describes what happened **before** 10:00. **`stamps`**
+    says which:
+
+    | `stamps` | A sample stamped `T` covers | Typical data |
+    | --- | --- | --- |
+    | `end` (the default) | the period ending at `T` | meters, SCADA, historians |
+    | `start` | the period starting at `T` | Green Button, flex-pse exports |
+
+    With `end`, the step stamped `t` takes the samples stamped after `t`, up
+    to `t + dt`; with `start`, those from `t` up to before `t + dt`. Market
+    prices labelled "hour ending" are `end` too.
+
+    So with `end`, an hourly average stamped 11:00 sets the 10:00 step. Read
+    as `start`, it would set the 11:00 step, and the whole series would land
+    an hour late against the tariff.
+
+    To show the rest of the rules, here is the plant's permeate every 15
+    minutes on 8 June, each stamped at the end of its 15 minutes, with a
+    three-hour outage, 10:00 to 13:00, where the meter recorded nothing. The
+    model's hourly steps are fed from it:
 
     - **`resample.agg`** combines the samples in one step. Pick it by what
       the column measures:
@@ -317,16 +342,12 @@ def _(mo):
       | `sum` | amounts per interval: kWh or m³ per 15 minutes, as the step's total |
       | `max`, `min` | peaks and troughs, to size for the worst case |
       | `first`, `last`, `median` | spot readings, or data with outliers |
-    - **`resample.window`** says which interval a step takes. `forward` (the
-      default): the step at 10:00 takes 10:00 up to 11:00, which is what
-      flex-pse means by a time step (it costs a rate as `rate[t] * dt`).
-      `backward`: it takes after 09:00 up to 10:00, the hour ending at it.
     - **`gaps`** fills a step with no sample: `interpolate` in time (the
       default), `ffill` (the last value carried on), `zero`, or `error` to
       refuse. `limit` caps how many steps in a row it fills. Data coarser
       than the steps (hourly data on 15-minute steps) leaves steps without a
       sample too, and `gaps` fills them; a `sum` is split evenly over the
-      steps its interval covers instead, so its total is kept.
+      steps its period covers instead, so its total is kept.
 
     The result records how many steps were filled (`filled`).
     """)
@@ -335,13 +356,16 @@ def _(mo):
 
 @app.cell
 def _(RO_UNITS, june, np, orch, pd):
-    # Every 15 minutes, 7 to 10 June: the hourly data interpolated, plus noise,
-    # with nothing recorded from 10:00 to 13:00 on 8 June.
-    _quarters = pd.date_range("2025-06-07", "2025-06-10 23:45", freq="15min", tz="UTC")
+    # Every 15 minutes, 7 to 10 June, each stamped at its quarter's end: the
+    # hourly data interpolated, plus noise, with nothing recorded for the
+    # quarters from 10:00 to 13:00 on 8 June (stamped 10:15 to 13:00).
+    _quarters = pd.date_range(
+        "2025-06-07 00:15", "2025-06-11 00:00", freq="15min", tz="UTC"
+    )
     _smooth = june["permeate"].reindex(june.index.union(_quarters)).interpolate("time")
     _rng = np.random.default_rng(1)
     _quarterly = _smooth.reindex(_quarters) + _rng.normal(0, 4, len(_quarters))
-    _outage = (_quarters >= "2025-06-08 10:00") & (_quarters < "2025-06-08 13:00")
+    _outage = (_quarters > "2025-06-08 10:00") & (_quarters <= "2025-06-08 13:00")
     meter = pd.DataFrame({"permeate": _quarterly[~_outage]})
     _stored = orch.store_data(
         "ro_meter_15min", meter, units={"permeate": RO_UNITS["permeate"]}
@@ -356,24 +380,23 @@ def _(mo):
         value="mean",
         label="resample.agg",
     )
-    window = mo.ui.radio(
-        ["forward", "backward"], value="forward", label="resample.window", inline=True
-    )
+    stamps = mo.ui.radio(["end", "start"], value="end", label="stamps", inline=True)
     gaps = mo.ui.dropdown(
         ["interpolate", "ffill", "zero", "error"], value="interpolate", label="gaps"
     )
-    mo.hstack([agg, window, gaps], justify="start", gap=2)
-    return agg, gaps, window
+    mo.hstack([stamps, agg, gaps], justify="start", gap=2)
+    return agg, gaps, stamps
 
 
 @app.cell
-def _(ModelInputError, agg, gaps, mo, orch, window):
+def _(ModelInputError, agg, gaps, mo, orch, stamps):
     meter_entry = {
         "dataset": "ro_meter_15min",
         "columns": ["permeate"],
         "rename": {"permeate": "plant.ro.permeate"},
         "offset": "-30D",
-        "resample": {"agg": agg.value, "window": window.value},
+        "stamps": stamps.value,
+        "resample": {"agg": agg.value},
         "gaps": gaps.value,
     }
     try:
@@ -394,20 +417,20 @@ def _(aligned, alt, meter, meter_entry, mo, naive, pd):
     mo.stop(aligned is None)
     _shift = pd.Timedelta(days=30)
     _steps = pd.date_range("2025-07-08", periods=48, freq="h")
-    _backward = meter_entry["resample"]["window"] == "backward"
+    _ends = meter_entry["stamps"] == "end"
     _values = aligned.values["plant.ro.permeate"]["value"]
     # A step is filled when its interval holds no sample.
     _samples = naive(meter.index) + _shift
     _has = []
     for _t in _steps:
-        if _backward:
-            _inside = (_samples > _t - pd.Timedelta(hours=1)) & (_samples <= _t)
+        if _ends:
+            _inside = (_samples > _t) & (_samples <= _t + pd.Timedelta(hours=1))
         else:
             _inside = (_samples >= _t) & (_samples < _t + pd.Timedelta(hours=1))
         _has.append(bool(_inside.any()))
-    # Each step's value is drawn over the interval it took; a filled step's
-    # marker sits in the middle of it.
-    _half = pd.Timedelta(minutes=-30 if _backward else 30)
+    # Each step's value is drawn over its hour, from its stamp; a filled
+    # step's marker sits in the middle of it.
+    _half = pd.Timedelta(minutes=30)
     _fixed = pd.DataFrame(
         {
             "time": _steps,
@@ -441,9 +464,7 @@ def _(aligned, alt, meter, meter_entry, mo, naive, pd):
     )
     _line = (
         alt.Chart(_fixed.assign(kind="fixed on the model"))
-        .mark_line(
-            interpolate="step-before" if _backward else "step-after", strokeWidth=2.5
-        )
+        .mark_line(interpolate="step-after", strokeWidth=2.5)
         .encode(x=_x, y=_y, color=_color)
     )
     _filled = (
@@ -462,13 +483,14 @@ def _(aligned, alt, meter, meter_entry, mo, naive, pd):
             (_dots + _line + _filled).properties(
                 width=620,
                 height=260,
-                title=f"agg: {meter_entry['resample']['agg']}, window: "
-                f"{meter_entry['resample']['window']}, gaps: {meter_entry['gaps']}",
+                title=f"stamps: {meter_entry['stamps']}, agg: "
+                f"{meter_entry['resample']['agg']}, gaps: {meter_entry['gaps']}",
             ),
             mo.md(
                 f"The result would record **filled: "
                 f"{_record['filled']['plant.ro.permeate']}** of the 48 steps. "
-                "Each line is drawn over the interval its step took."
+                "Each step is drawn over its hour, from its stamp; the dots "
+                "sit at their own stamps, the end of the 15 minutes they cover."
             ),
         ]
     )
@@ -478,14 +500,21 @@ def _(aligned, alt, meter, meter_entry, mo, naive, pd):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    With `window: forward` the outage empties the 10:00, 11:00 and 12:00
-    steps; with `backward`, only 11:00 and 12:00, since the 10:00 step takes
-    the samples up to 10:00. `interpolate` draws a straight line across the
-    gap, `ffill` holds the last value, and `zero` drops the flow to nothing.
+    With `stamps: end`, right for this meter, the outage empties the 10:00,
+    11:00 and 12:00 steps: the three hours it covers. Read as `start`, the
+    10:00 step takes the sample stamped 10:00, which covers 09:45 to 10:00,
+    and the 13:00 sample lands on the 13:00 step, so only 11:00 and 12:00
+    are empty and every value sits 15 minutes late. `interpolate` draws a
+    straight line across the gap, `ffill` holds the last value, and `zero`
+    drops the flow to nothing.
 
     **`reduce`** sets a variable to one number instead: a statistic of the
-    data over the model's horizon. It suits a parameter that doesn't vary
-    over time, such as a membrane's measured specific energy.
+    data over the model's horizon (with `stamps: end`, the samples stamped
+    after its start, up to its end). It suits a parameter that doesn't vary
+    over time, such as a membrane's measured specific energy. For an initial
+    level, the reading taken when the horizon starts, use `reduce: first`
+    with `stamps: start`: an instant reading ends one period and starts the
+    next.
     """)
     return
 

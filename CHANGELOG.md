@@ -22,9 +22,16 @@
   `cyclic` (end the horizon at least as full as it starts). A design
   study's storage also needs `fix_initial_state: false` now; the
   `design_study` example's battery sets it.
-- `resample.window` on a model input: `forward` (the default) gives step `t`
-  the samples of `[t, t + dt)`, the interval flex-pse means by a step;
-  `backward` gives it `(t - dt, t]`, the interval ending at `t`.
+- `stamps` on a model input says what the data's timestamps mark, following
+  flex-pse's time convention (flex-pse#202: a step is stamped by its start, a
+  state is the level at its end). `end`, the default, is for measured data,
+  an instant reading or an average over the period just ended: the step
+  stamped `t` takes the samples stamped in `(t, t + dt]`, so an hour-ending
+  value stamped 17:00 sets the 16:00 step. `start` is for data stamped like
+  flex-pse (Green Button, a flex-pse export): `[t, t + dt)`. It applies to
+  `reduce` too, and each provenance record keeps it. The tutorials' and
+  examples' synthetic meter and historian data are now stamped at each
+  period's end.
 - Tutorials (`tutorials/`): marimo notebooks with charts of the data and
   of how it reaches the model, run as scripts by the tests and published, with
   their outputs, in the docs: a first result end to end, model inputs,

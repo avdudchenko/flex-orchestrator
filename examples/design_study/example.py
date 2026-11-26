@@ -37,7 +37,8 @@ def metered_demand() -> pd.DataFrame:
     base = np.where(time.month == 7, 35.0, 25.0)
     daily = 8 * np.sin(2 * np.pi * (time.hour + time.minute / 60 - 8) / 24)
     flow = base + daily + rng.normal(0, 1, len(time))
-    return pd.DataFrame({"flow": flow}, time)
+    # Like most meters, each reading is stamped at the end of its 15 minutes.
+    return pd.DataFrame({"flow": flow}, time + pd.Timedelta("15min"))
 
 
 def projection(metered: pd.DataFrame, year: int) -> pd.DataFrame:

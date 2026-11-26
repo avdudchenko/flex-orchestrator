@@ -19,41 +19,22 @@ from flexorchestrator.fitting.models import Selector, _Strict
 Agg = Literal["mean", "sum", "min", "max", "median", "first", "last"]
 Gaps = Literal["interpolate", "ffill", "zero", "error"]
 Reduce = Literal["mean", "last", "first", "min", "max", "median"]
-Direction = Literal["forward", "backward"]
+Stamps = Literal["end", "start"]
 
 
 class InputResample(_Strict):
-    """How samples become one value per time step.
+    """How the samples in one time step combine.
 
-    A time step at ``t`` with length ``dt`` takes the samples of one interval
-    and combines them with ``agg``:
-
-    - ``forward`` (the default): ``[t, t + dt)``, the interval starting at
-      ``t``. This is what flex-pse means by a time step (its time points are
-      interval starts, and it costs a rate as ``rate[t] * dt``), so it's the
-      one for rates and costs. A sample stamped ``s`` stands for the interval
-      that starts at ``s``.
-    - ``backward``: ``(t - dt, t]``, the interval ending at ``t``, for a value
-      that sums up what happened up to ``t``. A sample stamped ``s`` stands
-      for the interval that ends at ``s``, and the first step reads data from
-      before the horizon.
-
-    Data stamped the other way (a meter that stamps 10:00 to 10:15 as 10:15,
-    read ``forward``) is shifted onto its interval's start with ``offset``
-    (``"15min"``).
-
-    With ``agg: sum`` and data coarser than the steps (hourly kWh on
-    15-minute steps), each sample's amount is split evenly over the steps its
-    interval covers. That needs the data's spacing to be a whole number of
-    steps.
+    Which samples a step takes is set by the entry's ``stamps``. With
+    ``agg: sum`` and data coarser than the steps (hourly kWh on 15-minute
+    steps), each sample's amount is split evenly over the steps its period
+    covers. That needs the data's spacing to be a whole number of steps.
 
     Attributes:
         agg: How the samples in one step combine.
-        window: Which interval a step takes: ``forward`` or ``backward``.
     """
 
     agg: Agg = "mean"
-    window: Direction = "forward"
 
 
 class ModelInput(Selector):
@@ -65,6 +46,16 @@ class ModelInput(Selector):
             clock, so stored UTC timestamps are converted to it before they're
             lined up with the model's (naive) time steps. ``UTC`` by default:
             data stored in UTC means a model in UTC.
+        stamps: What a sample's timestamp marks: the ``end`` (the default)
+            or the ``start`` of the period its value describes. flex-pse
+            stamps a step by its start (the step stamped 17:00 runs 17:00 to
+            18:00), so with ``end`` the step stamped ``t`` takes the samples
+            stamped in ``(t, t + dt]`` and with ``start`` those in
+            ``[t, t + dt)``. ``end`` fits measured data: an instantaneous
+            reading, or an average over the period just ended (meters,
+            SCADA, historians, hour-ending prices). ``start`` fits data
+            stamped like flex-pse: Green Button interval data, a flex-pse
+            schedule or export. It applies to ``reduce`` too.
         resample: How the samples in one time step combine; ``mean`` by
             default.
         gaps: A time step with no value is filled by ``interpolate`` (in
@@ -84,6 +75,7 @@ class ModelInput(Selector):
     """
 
     timezone: str = "UTC"
+    stamps: Stamps = "end"
     resample: InputResample | None = None
     gaps: Gaps = "interpolate"
     limit: int | None = Field(default=None, ge=1)

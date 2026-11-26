@@ -47,7 +47,12 @@ HOOKS = HookSet(
     time_grid=hourly_grid,
     apply_values=record_values,
 )
-DEMAND = {"dataset": "ops", "columns": ["demand"], "rename": {"demand": "plant.d"}}
+DEMAND = {
+    "dataset": "ops",
+    "stamps": "start",
+    "columns": ["demand"],
+    "rename": {"demand": "plant.d"},
+}
 LINES = {
     "type": "model_inputs",
     "name": "line",
@@ -57,6 +62,7 @@ LINES = {
             "inputs": [
                 {
                     "dataset": "ops",
+                    "stamps": "start",
                     "columns": ["feed_a"],
                     "rename": {"feed_a": "plant.f"},
                 }
@@ -67,6 +73,7 @@ LINES = {
             "inputs": [
                 {
                     "dataset": "ops",
+                    "stamps": "start",
                     "columns": ["feed_b"],
                     "rename": {"feed_b": "plant.f"},
                 },
@@ -130,7 +137,12 @@ def test_cases_set_model_inputs_too(orch):
     case = {
         "name": "feed_b",
         "model_inputs": [
-            {"dataset": "ops", "columns": ["feed_b"], "rename": {"feed_b": "plant.f"}}
+            {
+                "dataset": "ops",
+                "stamps": "start",
+                "columns": ["feed_b"],
+                "rename": {"feed_b": "plant.f"},
+            }
         ],
     }
     run = orch.execute_study(
@@ -204,7 +216,12 @@ def test_inputs_applied_to_a_built_model(orch):
     found = orch.apply_model_inputs(model, DEMAND)  # one entry, or a list
     assert model.applied == found.values
     assert model.applied["plant.d"]["value"] == [24.0, 25.0, 26.0]
-    feed = {"dataset": "ops", "columns": ["feed_a"], "rename": {"feed_a": "plant.f"}}
+    feed = {
+        "dataset": "ops",
+        "stamps": "start",
+        "columns": ["feed_a"],
+        "rename": {"feed_a": "plant.f"},
+    }
     orch.apply_model_inputs(model, [feed, {**DEMAND, "reduce": "last"}])
     assert model.applied["plant.d"] == {"value": 26.0, "units": "m^3/hr"}
     stored = orch.store_model_results("built", model, fake_solve(model))

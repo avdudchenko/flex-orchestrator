@@ -107,44 +107,55 @@ filled, and a hash of the values.
 
 ### Lining data up with the time steps
 
-A time step at `t`, `dt` long, takes the samples of one interval and combines
-them with `resample.agg` (`mean` by default; `sum`, `min`, `max`, `median`,
-`first` or `last`). `resample.window` says which interval:
+flex-pse stamps a time step by its **start**: the step stamped 17:00 runs from
+17:00 to 18:00. A rate, setpoint or price at that step holds or averages over
+it, and a state (tank volume, state of charge) is the level at its end, 18:00.
+flex-pse's *Time points, periods, and measured data* page
+([flex-pse#202](https://github.com/flex-pse/flex-pse/pull/202)) sets this out,
+and its tariff pricing depends on it: a 16:00 to 21:00 peak bills the steps
+stamped 16:00 through 20:00.
 
-| `window` | Step `t` takes | Use it for |
-| --- | --- | --- |
-| `forward` (default) | `[t, t + dt)`, the interval starting at `t` | rates and costs: flow, power, price |
-| `backward` | `(t - dt, t]`, the interval ending at `t` | a value that sums up what happened up to `t` |
+Measured data is usually stamped the other way: a reading at 17:00 is the
+value at that instant, or the average over the period that just ended. It
+describes 16:00 to 17:00, the step flex-pse stamps 16:00. A model input's
+`stamps` says which the data does:
 
-`forward` is what flex-pse means by a time step: its time points are interval
-starts, and it costs a rate as `rate[t] * dt`. So for most inputs, keep the
-default and pick `agg` by what the column measures:
+| `stamps` | A sample stamped `T` describes | The step stamped `t` takes | Typical data |
+| --- | --- | --- | --- |
+| `end` (default) | the period ending at `T` | samples stamped in `(t, t + dt]` | meters, SCADA, historians, hour-ending market prices |
+| `start` | the period starting at `T` | samples stamped in `[t, t + dt)` | Green Button interval data, a flex-pse schedule or export |
+
+The samples a step takes are then combined with `resample.agg` (`mean` by
+default; `sum`, `min`, `max`, `median`, `first` or `last`):
 
 ```yaml
 model_inputs:
-  - dataset: meter
+  - dataset: meter                           # stamped at each interval's end
     columns: [flow]
     rename: {flow: "pump.inlet_state.flow_vol_phase[*,Liq]"}
     resample: {agg: mean}                    # a rate: average it
-  - dataset: meter
+  - dataset: green_button                    # stamped at each interval's start
     columns: [energy]
     rename: {energy: plant.energy}
-    resample: {agg: sum, window: backward}   # kWh per interval, up to t
+    stamps: start
+    resample: {agg: sum}                     # kWh per interval: total it
 ```
 
-- **The data's own stamps.** `forward` reads a sample stamped `s` as the
-  interval starting at `s`, and `backward` as the interval ending at `s`. Data
-  stamped the other way, such as a meter that stamps 10:00 to 10:15 as 10:15,
-  read `forward`, is moved onto its interval's start with `offset: 15min`.
+- **Get `stamps` wrong and everything is a step late or early.** Hour-ending
+  data read as `start` lands an hour late against the tariff: a plant that
+  stopped at 16:00 still looks like it ran through the first peak hour.
 - **Data coarser than the steps.** A step with no sample is filled by `gaps`
   (`interpolate` by default). A `sum` is different: each sample's amount is
-  split evenly over the steps its interval covers, so hourly kWh on
-  15-minute steps puts a quarter on each, and the total is kept. That needs
-  the data's spacing to be a whole number of steps.
-- **The first backward step** reads data from before the horizon; the
-  recorded window shows it.
+  split evenly over the steps its period covers, so hourly kWh on 15-minute
+  steps puts a quarter on each, and the total is kept. That needs the data's
+  spacing to be a whole number of steps.
+- **`reduce`** takes the samples the horizon's steps would: with `end`, those
+  stamped after the horizon's start, up to its end. For an initial level, the
+  reading taken as the horizon starts, use `reduce: first` with
+  `stamps: start`.
 - **The recorded window** is in the plant's wall clock (the entry's
-  `timezone`), like the model's time steps, not in UTC.
+  `timezone`), like the model's time steps, not in UTC. Each record also
+  keeps the entry's `stamps`.
 
 ### Models with several time blocks
 

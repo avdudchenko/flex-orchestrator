@@ -41,7 +41,12 @@ def test_a_study_takes_the_pump_flow_from_a_dataset(orch, demo_spec):
         "pump", pd.DataFrame({"flow": flow}, HOURS), units={"flow": "m^3/hr"}
     )
     orch.store_model_spec("demo", demo_spec)
-    pump = {"dataset": "pump", "columns": ["flow"], "rename": {"flow": FLOW}}
+    pump = {
+        "dataset": "pump",
+        "stamps": "start",
+        "columns": ["flow"],
+        "rename": {"flow": FLOW},
+    }
     run = orch.execute_study(
         {
             "base_model_spec": "demo",
@@ -106,6 +111,7 @@ def test_streams_set_the_pump_flow_on_acquirium(
     def line(name):
         return {
             "streams": [{"source_id": historian, "ref_name": name}],
+            "stamps": "start",
             "rename": {"*": FLOW},
         }
 
@@ -177,7 +183,7 @@ def test_each_plant_takes_data_over_its_own_time_block():
 
     orch = memory_orchestrator(hooks=DEFAULT_HOOKS)
     orch.store_data("meter", pd.DataFrame({"flow": np.arange(48.0)}, HOURS))
-    meter = {"dataset": "meter", "columns": ["flow"]}
+    meter = {"dataset": "meter", "stamps": "start", "columns": ["flow"]}
     a, b = model.plant_a, model.plant_b
     # 8 July 00:00 is hour 24 of the data.
     found = orch.apply_model_inputs(

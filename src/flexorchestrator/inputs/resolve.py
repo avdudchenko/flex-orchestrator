@@ -39,6 +39,7 @@ from flexorchestrator.inputs.scopes import grids_of, targets
 _MARGIN = pd.Timedelta(days=1)
 _ALIGNMENT = (
     "timezone",
+    "stamps",
     "resample",
     "gaps",
     "limit",
@@ -175,6 +176,7 @@ def _entry(
         if scope:
             record["scope"] = scope
         record["window"] = window
+        record["stamps"] = entry.stamps
         record["timezone"] = entry.timezone
         record["filled"] = filled
         record["data_hash"] = _hash(found)
@@ -254,9 +256,7 @@ def _read(
     local = frame.index.tz_convert(entry.timezone).tz_localize(None) - shift
     frame.index = local - pd.DateOffset(years=years) if years else local
     data.frame = frame
-    # A backward step reads the interval ending at it, a step earlier.
-    lag = step if _direction(entry) == "backward" else pd.Timedelta(0)
-    return data, start, end, {"start": str(first - lag), "end": str(last - lag)}
+    return data, start, end, {"start": str(first), "end": str(last)}
 
 
 def _years(entry: ModelInput, start: pd.Timestamp) -> int:
@@ -290,12 +290,14 @@ def _series(
 ) -> tuple[list[float], int]:
     step = _step(grid)
     agg = (entry.resample or InputResample()).agg
-    backward = _direction(entry) == "backward"
+    ends = entry.stamps == "end"
     if agg == "sum":
-        series = _split(series, step, backward, entry)
-    # forward: [t, t + dt) labelled t; backward: (t - dt, t] labelled t.
-    side = "right" if backward else "left"
-    bins = series.resample(step, origin=grid[0], closed=side, label=side)
+        series = _split(series, step, ends, entry)
+    # Each bin is labelled by its step's start, as flex-pse stamps a step:
+    # end-stamped samples (t, t + dt], start-stamped ones [t, t + dt).
+    bins = series.resample(
+        step, origin=grid[0], closed="right" if ends else "left", label="left"
+    )
     binned = bins.sum(min_count=1) if agg == "sum" else getattr(bins, agg)()
     # The bins share the grid's origin and step, so the union stays regular.
     extended = binned.reindex(binned.index.union(grid))
@@ -322,18 +324,14 @@ def _series(
     return [float(v) for v in aligned], missing
 
 
-def _direction(entry: ModelInput) -> str:
-    return (entry.resample or InputResample()).window
-
-
 def _split(
-    series: pd.Series, step: pd.Timedelta, backward: bool, entry: ModelInput
+    series: pd.Series, step: pd.Timedelta, ends: bool, entry: ModelInput
 ) -> pd.Series:
     """Spread amounts coarser than ``step`` evenly over the steps they cover.
 
-    A sample stands for the interval that starts at it (forward) or ends at it
-    (backward); its amount is split into one equal part per step of that
-    interval, so a sum over any steps keeps the total.
+    A sample stands for the period that ends at its stamp (``stamps: end``)
+    or starts at it (``start``); its amount is split into one equal part per
+    step of that period, so a sum over any steps keeps the total.
     """
     clean = series.dropna()
     if len(clean) < 2:
@@ -348,7 +346,7 @@ def _split(
             f"{spacing} onto steps of {step}; its amounts can only be split over a "
             "whole number of steps."
         )
-    sign = -1 if backward else 1
+    sign = -1 if ends else 1
     pieces = [
         pd.Series(clean.to_numpy() / parts, clean.index + sign * k * step)
         for k in range(int(parts))
@@ -358,7 +356,10 @@ def _split(
 
 def _reduce(series: pd.Series, entry: ModelInput, start: Any, end: Any) -> float:
     if start is not None:
-        series = series[(series.index >= start) & (series.index < end)]
+        if entry.stamps == "end":
+            series = series[(series.index > start) & (series.index <= end)]
+        else:
+            series = series[(series.index >= start) & (series.index < end)]
     series = series.dropna()
     if series.empty:
         raise ModelInputError(
