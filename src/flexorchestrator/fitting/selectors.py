@@ -42,14 +42,20 @@ class Selected:
     """The data one selector gave.
 
     Attributes:
-        frame: Float columns on a UTC ``DatetimeIndex``.
+        frame: Float columns on a UTC ``DatetimeIndex``, at their raw stamps.
         units: ``{column: Pyomo unit or None}``.
         provenance: What the selector resolved to.
+        timestamp: What the stamps mark (the selector's ``timestamp``).
+        start: The window it read from, UTC (``None``: open).
+        end: The window it read to, UTC, inclusive (``None``: open).
     """
 
     frame: pd.DataFrame
     units: dict[str, str | None]
     provenance: dict[str, Any] = field(default_factory=dict)
+    timestamp: str = "end"
+    start: Any = None
+    end: Any = None
 
 
 def load(orch: Any, selector: Selector, window: Window | None = None) -> Selected:
@@ -83,11 +89,14 @@ def load(orch: Any, selector: Selector, window: Window | None = None) -> Selecte
             + (f" between {start} and {end}" if start or end else "")
             + "."
         )
+    found.timestamp = selector.timestamp or "end"
+    found.start, found.end = start, end
     found.provenance.update(
         {
             "rows": len(found.frame),
             "columns": list(found.frame.columns),
             "units": dict(found.units),
+            "timestamp": found.timestamp,
         }
     )
     return found

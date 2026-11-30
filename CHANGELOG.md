@@ -34,6 +34,18 @@
   `reduce` too, and each provenance record keeps it. The tutorials' and
   examples' synthetic meter and historian data are now stamped at each
   period's end.
+- Fits follow the same convention. `timestamp` moved from model inputs to the
+  selector, so a fit's `X` and `y` take it too (same defaults), and
+  `prep.timestamp` overrides it. Each selector's rows are labelled by the
+  start of the period they describe before they're joined (`end` data moves
+  back one spacing; `prep.resample` bins `(t, t + freq]` as `t`), then kept
+  within the fit's window as `[start, end)`. A surrogate, and an ARIMA
+  surrogate's `history`, then line up with the model's steps: a fit ending
+  at `D` hands over to a model input starting at `D` with no sample skipped or
+  used twice. Refitting end-stamped data gives labels one period earlier, so
+  its `data_hash` changes; stored fits are left as they are. The fit records
+  a `timestamp` step and each selector's mark. Mirrors flex-signal's
+  `fit_data` / `FitPrep.timestamp`.
 - Tutorials (`tutorials/`): marimo notebooks with charts of the data and
   of how it reaches the model, run as scripts by the tests and published, with
   their outputs, in the docs: a first result end to end, model inputs,

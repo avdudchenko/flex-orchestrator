@@ -39,7 +39,6 @@ from flexorchestrator.inputs.scopes import grids_of, targets
 _MARGIN = pd.Timedelta(days=1)
 _ALIGNMENT = (
     "timezone",
-    "timestamp",
     "resample",
     "gaps",
     "limit",

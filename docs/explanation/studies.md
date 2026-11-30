@@ -160,6 +160,19 @@ model_inputs:
 - **The recorded window** is in the plant's wall clock (the entry's
   `timezone`), like the model's time steps, not in UTC. Each record also
   keeps the entry's `timestamp`.
+- **Fits follow the same rule.** A fit's `X` and `y` selectors take
+  `timestamp` too, with the same defaults, and `prep.timestamp` overrides
+  them all. Before the selectors are joined, each one's rows are labelled by
+  the start of the period they describe: `end` data moves back one spacing,
+  or with `prep.resample` each bin takes `(t, t + freq]` and is labelled `t`.
+  The fit's window then keeps the periods starting in `[start, end)`. A
+  surrogate reads its training index as flex-pse reads its steps, and an
+  ARIMA surrogate's `history` is dated by it, so a fit that ends at `D`
+  carries on exactly where a model input starting at `D` begins: its last
+  row is the period before `D` (the sample stamped `D`), and the model's
+  first step is the sample stamped `D + dt`. The fit records each column's
+  mark (`steps`, and each selector's provenance). flex-signal's `fit_data`
+  works the same way.
 
 ### Models with several time blocks
 

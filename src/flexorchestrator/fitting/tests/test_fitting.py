@@ -289,7 +289,7 @@ def test_prepare_aligns_and_hashes():
     ys = [selected(frame[["power_electrical"]])]
     inner = preparation.prepare(xs, ys, Prep())
     assert len(inner.X) == 5
-    assert inner.steps[0] == {"step": "align", "how": "inner", "rows": 5}
+    assert inner.steps[1] == {"step": "align", "how": "inner", "rows": 5}
     again = preparation.prepare(xs, ys, Prep())
     assert again.data_hash == inner.data_hash
     changed = preparation.prepare(
@@ -336,12 +336,110 @@ def test_interpolation_leaves_ends_and_long_gaps():
         )
 
 
+# Period starts: fit rows are labelled as flex-pse labels a step.
+
+D = pd.Timestamp("2025-01-27", tz="UTC")
+HOUR = pd.Timedelta("1h")
+
+
+def ramp(first, last, freq="1h"):
+    """A column whose value is its stamp's offset from D, in hours."""
+    time = pd.date_range(first, last, freq=freq)
+    return pd.DataFrame({"x": (time - D) / HOUR}, time)
+
+
+def part(frame, timestamp="end", start=None, end=None, column=None):
+    frame = frame.rename(columns={"x": column}) if column else frame
+    found = selected(frame)
+    found.timestamp, found.start, found.end = timestamp, start, end
+    return found
+
+
+def test_end_stamped_rows_are_labelled_by_their_period_start():
+    data = ramp(D - 6 * HOUR, D + 3 * HOUR)
+    y = part(data, end=D, column="y")
+    found = preparation.prepare([part(data, end=D)], [y], Prep())
+    # The row stamped D covers the hour before it: the last period before D.
+    assert found.X.index[-1] == D - HOUR
+    assert found.X["x"].iloc[-1] == 0.0  # the value stamped D
+    assert found.timestamp == {"x": "end", "y": "end"}
+    assert found.steps[0] == {
+        "step": "timestamp",
+        "marks": {"x": "end", "y": "end"},
+        "shift": {"x": "1h", "y": "1h"},
+        "rows": 14,
+    }
+    # Read as period starts, nothing moves, and the row stamped D is outside.
+    starts = preparation.prepare([part(data, end=D)], [y], Prep(timestamp="start"))
+    assert starts.X.index[-1] == D - HOUR
+    assert starts.X["x"].iloc[-1] == -1.0
+
+
+def test_a_selectors_own_timestamp_is_used_unless_prep_overrides_it():
+    assert Selector(dataset="d").timestamp == "end"
+    assert Selector(result="r", keys=["k"]).timestamp == "start"
+    assert Selector(dataset="d", timestamp="start").timestamp == "start"
+
+
+def test_resampled_end_stamps_bin_by_the_period_they_end():
+    data = ramp(D + pd.Timedelta("15min"), D + 2 * HOUR, freq="15min")
+    found = preparation.prepare(
+        [part(data)],
+        [part(data, column="y")],
+        Prep(resample={"freq": "1h", "agg": "max"}),
+    )
+    # 00:15 to 01:00 end the quarters of 00:00 to 01:00.
+    assert list(found.X.index) == [D, D + HOUR]
+    assert list(found.X["x"]) == [1.0, 2.0]
+
+
+def test_end_and_start_stamped_columns_pair_by_period():
+    ends = ramp(D + HOUR, D + 4 * HOUR)  # 01:00 ends the 00:00 period
+    starts = ramp(D, D + 3 * HOUR) + 1.0  # the same values, by period start
+    found = preparation.prepare(
+        [part(ends)], [part(starts, timestamp="start", column="y")], Prep()
+    )
+    assert list(found.X.index) == list(found.y.index)
+    assert (found.X["x"] == found.y["y"]).all()
+
+
+def test_irregular_end_stamps_need_resampling():
+    stamps = pd.DatetimeIndex([D, D + pd.Timedelta("40min"), D + pd.Timedelta("90min")])
+    data = pd.DataFrame({"x": [0.0, 1.0, 2.0]}, stamps)
+    with pytest.raises(FitError, match="aren't regular"):
+        preparation.prepare([part(data)], [part(data, column="y")], Prep())
+
+
+def test_a_fit_ends_where_the_models_first_step_begins(orch):
+    """The last fit row and a model input's first step are adjacent periods."""
+    from flexorchestrator.inputs import ModelInput
+    from flexorchestrator.inputs.resolve import resolve
+
+    data = ramp(D - 12 * HOUR, D + 12 * HOUR)
+    orch.store_data("ramp", data)
+    window = selectors.Window(end=D.to_pydatetime())
+    xs = [selectors.load(orch, Selector(dataset="ramp"), window)]
+    ys = [selectors.load(orch, Selector(dataset="ramp", rename={"x": "y"}), window)]
+    found = preparation.prepare(xs, ys, Prep())
+    grid = pd.date_range("2025-01-27", periods=2, freq="h")
+    model = resolve(orch, [ModelInput(dataset="ramp")], grid).values["x"]
+    # The fit's last period is 23:00, from the sample stamped D; the model's
+    # first step is 00:00, from the sample stamped D + 1h. None is skipped.
+    assert found.X.index[-1] == D - HOUR and found.X["x"].iloc[-1] == 0.0
+    assert model == [1.0, 2.0]
+
+
 def test_resample_and_guards():
     frame = ro_frame(6)
     xs, ys = [selected(frame[["permeate"]])], [selected(frame[["power_electrical"]])]
-    result = preparation.prepare(xs, ys, Prep(resample={"freq": "2h", "agg": "max"}))
-    assert len(result.X) == 3
+    resample = {"freq": "2h", "agg": "max"}
+    # Hourly stamps 00:00 to 05:00, read as period ends: 2h bins (22, 00],
+    # (00, 02], (02, 04], (04, 06], each labelled by its start.
+    result = preparation.prepare(xs, ys, Prep(resample=resample))
+    assert len(result.X) == 4
     assert result.steps[1]["step"] == "resample"
+    starts = preparation.prepare(xs, ys, Prep(resample=resample, timestamp="start"))
+    assert len(starts.X) == 3
     with pytest.raises(FitError, match="more than max_rows=2"):
         preparation.prepare(xs, ys, Prep(max_rows=2))
     with pytest.raises(FitError, match="more than one selector"):
@@ -477,6 +575,7 @@ def test_a_multilinear_fit_is_stored_with_its_fit_run(orch):
         "end": None,
         "units": None,
         "rename": {},
+        "timestamp": "end",
     }
     residual = fit_run["fit_series"]["residual"].to_list()
     assert max(abs(r) for r in residual) < 5

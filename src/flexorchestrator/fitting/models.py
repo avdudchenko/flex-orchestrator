@@ -14,6 +14,13 @@ from flexorchestrator.errors import FitError
 SOURCES = ("dataset", "result", "ref_uris", "streams", "resolve", "sparql")
 """tuple[str, ...]: The keys that pick a selector's source; each has exactly one."""
 
+TimestampMark = Literal["end", "start"]
+"""What a sample's timestamp marks: the end or the start of the period it
+describes, as flex-signal's ``TimestampMark`` names it."""
+
+DEFAULT_TIMESTAMP: TimestampMark = "end"
+"""The mark of a selector that sets none and isn't a ``result``."""
+
 
 class _Strict(BaseModel):
     """A config model that rejects unknown fields (a typo is an error)."""
@@ -69,6 +76,19 @@ class Selector(_Strict):
         rename: ``{column: new name}``, or ``{"*": name}`` for a selector with
             one column. The surrogate's variable names are the column names,
             so they must be the unit's variable names.
+        timestamp: What a sample's timestamp marks: the ``end`` or the
+            ``start`` of the period its value describes. flex-pse stamps a
+            step by its start (the step stamped 17:00 runs 17:00 to 18:00),
+            so ``end`` data is moved one period earlier to line up with it:
+            a model input's step ``t`` takes the samples stamped in
+            ``(t, t + dt]``, and a fit labels each row by its period's start.
+            ``end`` fits measured data: an instantaneous reading, or an
+            average over the period just ended (meters, SCADA, historians,
+            hour-ending prices). ``start`` fits data stamped like flex-pse:
+            Green Button interval data, or a stored flex-pse result (each
+            value returns to its own step, rates and states alike). Unset,
+            it's ``start`` for a ``result`` selector and ``end`` for any
+            other. flex-signal's ``StreamMeta.timestamp`` is the same.
     """
 
     dataset: str | None = None
@@ -84,6 +104,7 @@ class Selector(_Strict):
     end: datetime | None = None
     units: str | dict[str, str] | None = None
     rename: dict[str, str] = Field(default_factory=dict)
+    timestamp: TimestampMark | None = None
 
     @model_validator(mode="after")
     def _one_source(self) -> "Selector":
@@ -99,6 +120,9 @@ class Selector(_Strict):
             raise ValueError("'columns' only goes with 'dataset'")
         if (self.keys is None) != (self.result is None):
             raise ValueError("'result' needs 'keys', and 'keys' only goes with it")
+        if self.timestamp is None:
+            # A stored result carries its time block's stamps: each step's start.
+            self.timestamp = "start" if self.result is not None else DEFAULT_TIMESTAMP
         return self
 
     @property
@@ -128,7 +152,7 @@ class Prep(_Strict):
     Attributes:
         align: ``inner`` keeps the timestamps every column has; ``outer`` keeps
             any column's, leaving gaps.
-        resample: Resample to a regular index first.
+        resample: Resample to a regular index first, by period start.
         gaps: What to do with missing values: ``error`` (the default),
             ``drop`` the rows, ``interpolate`` (in time, up to ``limit``
             missing values in a row), or keep the ``longest_segment`` with
@@ -136,6 +160,16 @@ class Prep(_Strict):
         limit: The longest run of missing values ``interpolate`` fills.
         max_rows: Refuse more rows than this (a guard against running out of
             memory).
+        timestamp: What every selector's timestamps mark, overriding each
+            selector's own ``timestamp``; as flex-signal's
+            ``FitPrep.timestamp``.
+
+    Before the selectors are joined, each one's rows are labelled by the start
+    of the period they describe, as flex-pse labels a step: ``end`` data moves
+    back by its spacing, or with ``resample`` each bin takes the samples
+    stamped in ``(t, t + freq]`` (``end``) or ``[t, t + freq)`` (``start``),
+    labelled ``t``. The selector's ``start`` and ``end`` (and the fit's
+    ``window``) then keep the periods starting in ``[start, end)``.
     """
 
     align: Literal["inner", "outer"] = "inner"
@@ -143,6 +177,7 @@ class Prep(_Strict):
     gaps: Literal["error", "drop", "interpolate", "longest_segment"] = "error"
     limit: int | None = Field(default=None, ge=1)
     max_rows: int = Field(default=1_000_000, ge=1)
+    timestamp: TimestampMark | None = None
 
 
 class Validation(_Strict):
