@@ -3,6 +3,54 @@
 ## Unreleased
 
 ### Added
+- Model inputs for models with several time blocks (#5). Each path is lined
+  up with the nearest time block above it and read over that block's dates;
+  a path under none is set in every one. A design study's `model_inputs`
+  therefore set every horizon from its own year and month;
+  `horizon[<year>,<month>].<path>` sets one, and a `*` matches any year or
+  month (`horizon[2030,*].<path>`: every 2030 horizon), so each modeled year
+  can take its own projection. `data_years`
+  (`{2035: 2025}`) reads another year's dates, for modeled years with no data
+  yet. Provenance is recorded per time block. The `time_grid` hook may return
+  `{scope: grid}`, and `apply_values` fixes each time block's values on its
+  own block. The `design_study` example sets the pump's demand from a projection
+  per modeled year, and its `sweep_scenarios.py` sizes the plant under
+  several demand scenarios (the projection, and two noisy draws of it) with a
+  `model_inputs` sweep.
+- flex-pse 0.3.1: a design study's `design:` takes `capex_budget`, a cap on
+  the total capital cost of what it sizes, and storage units take
+  `cyclic` (end the horizon at least as full as it starts). A design
+  study's storage also needs `fix_initial_state: false` now; the
+  `design_study` example's battery sets it.
+- `timestamp` on a model input says what the data's timestamps mark, following
+  flex-pse's time convention (flex-pse#202: a step is stamped by its start, a
+  state is the level at its end). `end`, the default, is for measured data,
+  an instant reading or an average over the period just ended: the step
+  stamped `t` takes the samples stamped in `(t, t + dt]`, so an hour-ending
+  value stamped 17:00 sets the 16:00 step. `start` is for data stamped like
+  flex-pse (Green Button, a stored flex-pse result): `[t, t + dt)`, and is the
+  default for a `result` selector, so a stored schedule read back lands on
+  the steps it came from. It applies to
+  `reduce` too, and each provenance record keeps it. The tutorials' and
+  examples' synthetic meter and historian data are now stamped at each
+  period's end.
+- Fits follow the same convention. `timestamp` moved from model inputs to the
+  selector, so a fit's `X` and `y` take it too (same defaults), and
+  `prep.timestamp` overrides it. Each selector's rows are labelled by the
+  start of the period they describe before they're joined (`end` data moves
+  back one spacing; `prep.resample` bins `(t, t + freq]` as `t`), then kept
+  within the fit's window as `[start, end)`. A surrogate, and an ARIMA
+  surrogate's `history`, then line up with the model's steps: a fit ending
+  at `D` hands over to a model input starting at `D` with no sample skipped or
+  used twice. Refitting end-stamped data gives labels one period earlier, so
+  its `data_hash` changes; stored fits are left as they are. The fit records
+  a `timestamp` step and each selector's mark. Mirrors flex-signal's
+  `fit_data` / `FitPrep.timestamp`.
+- Tutorials (`tutorials/`): marimo notebooks with charts of the data and
+  of how it reaches the model, run as scripts by the tests and published, with
+  their outputs, in the docs: a first result end to end, model inputs,
+  surrogates, studies and sweeps, and design studies.
+  The `tutorials` extra installs marimo and Altair.
 - Documentation, built with Sphinx (`docs/`) and published to GitHub Pages
   from main: installation, a quick start, explanations of connecting,
   studies, storage, Ray, embedding and extending, and the API reference.
@@ -45,6 +93,7 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
+- A design study no longer refuses `model_inputs`.
 - The import package is renamed `flexorchestrator`, matching flex-pse's
   `flexcore`, `flexdesign` and the rest: `from flexorchestrator import
   Orchestrator`. The distribution is still `flex-orchestrator`, the CLI still
@@ -76,6 +125,10 @@
     tag's package metadata says so.
 
 ### Fixed
+- A model input's `sum` of data coarser than the model's steps (hourly kWh
+  on 15-minute steps) splits each sample's amount evenly over the steps it
+  covers. It used to put the whole amount on one step and interpolate the
+  steps between, overstating the total.
 - `[` in an export or result pattern is literal, as in a Pyomo path, so
   `horizon[2030,*].pump.*` matches. Patterns can no longer use `[...]` character
   classes.

@@ -1,9 +1,9 @@
 """``model_inputs`` entries: stored data a model variable is set from.
 
 An entry is a fit selector (``dataset``, ``result``, ``ref_uris``,
-``streams``, ``resolve`` or ``sparql``, with ``start``, ``end``, ``units`` and
-``rename``) plus how its data is lined up with the model's time steps. After
-``rename``, each column's name is the model path it sets.
+``streams``, ``resolve`` or ``sparql``, with ``start``, ``end``, ``units``,
+``rename`` and ``timestamp``) plus how its data is lined up with the model's
+time steps. After ``rename``, each column's name is the model path it sets.
 
 Plain pydantic, so a study config carries it as data.
 """
@@ -22,7 +22,13 @@ Reduce = Literal["mean", "last", "first", "min", "max", "median"]
 
 
 class InputResample(_Strict):
-    """How samples become one value per time step.
+    """How the samples in one time step combine.
+
+    Which samples a step takes is set by the entry's ``timestamp`` (see
+    :class:`~flexorchestrator.fitting.models.Selector`). With
+    ``agg: sum`` and data coarser than the steps (hourly kWh on 15-minute
+    steps), each sample's amount is split evenly over the steps its period
+    covers. That needs the data's spacing to be a whole number of steps.
 
     Attributes:
         agg: How the samples in one step combine.
@@ -51,6 +57,11 @@ class ModelInput(Selector):
             statistic of the data over the model's horizon.
         offset: Read the data this far from the model's horizon, as a pandas
             offset (``"-365D"``: last year's data for this horizon).
+        data_years: ``{modeled year: data year}``: a horizon in a modeled year
+            reads the same calendar dates in the data year, before ``offset``.
+            A design study's 2035 horizons can read 2025's data with
+            ``{2035: 2025}``. A year not listed reads its own dates. A modeled
+            29 February reads 28 February when the data year has none.
     """
 
     timezone: str = "UTC"
@@ -59,6 +70,7 @@ class ModelInput(Selector):
     limit: int | None = Field(default=None, ge=1)
     reduce: Reduce | None = None
     offset: str | None = None
+    data_years: dict[int, int] | None = None
 
     @field_validator("timezone")
     @classmethod

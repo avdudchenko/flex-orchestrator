@@ -62,9 +62,12 @@ def sec(permeate):
 
 
 def operating_data():
-    """A month of hourly RO data: power = sec(permeate) * permeate, plus noise."""
+    """A month of hourly RO data: power = sec(permeate) * permeate, plus noise.
+
+    Each row is stamped at the end of its hour, as a historian stamps averages.
+    """
     rng = np.random.default_rng(0)
-    time = pd.date_range("2025-06-01", periods=30 * 24, freq="h", tz="UTC")
+    time = pd.date_range("2025-06-01 01:00", periods=30 * 24, freq="h", tz="UTC")
     permeate = rng.uniform(30, 150, len(time))
     power = sec(permeate) * permeate * rng.normal(1, 0.02, len(time))
     return pd.DataFrame({"permeate": permeate, "power_electrical": power}, time)

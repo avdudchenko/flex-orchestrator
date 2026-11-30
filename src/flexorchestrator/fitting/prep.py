@@ -1,10 +1,17 @@
-"""Prepare selected data for a regressor: align, resample, gaps.
+"""Prepare selected data for a regressor: period starts, align, gaps.
 
 X and y must share one index, and later time-series regressors need it
-regular and gap-free, so the selectors' frames are joined on their
-timestamps, optionally resampled, and their gaps dealt with. Every step is
-recorded with the fit, as is a sha256 of the prepared data
-(``data_hash()``): the same data gives the same hash on every run.
+regular and gap-free. A fitted surrogate reads that index as flex-pse reads
+its time steps: each row is the period that starts at its label (an ARIMA
+surrogate's ``history`` is dated so). So each selector's rows are first
+labelled by the start of the period they describe (its ``timestamp``:
+``end`` data moves back a period, or is resampled into ``(t, t + freq]``
+bins labelled ``t``), kept within its window, and then joined, and their
+gaps dealt with. Every step is recorded with the fit, as is a sha256 of the
+prepared data (``data_hash()``): the same data gives the same hash on every
+run.
+
+flex-signal's ``fit_data`` does the same; keep the two alike.
 """
 
 import hashlib
@@ -30,6 +37,8 @@ class Prepared:
         steps: What was done, in order.
         provenance: Each selector's provenance, ``{"X": [...], "y": [...]}``.
         data_hash: See ``data_hash()``.
+        timestamp: ``{column: "end" or "start"}``, what each column's raw
+            stamps marked before they were labelled by period start.
     """
 
     X: pd.DataFrame
@@ -38,6 +47,7 @@ class Prepared:
     steps: list[dict[str, Any]] = field(default_factory=list)
     provenance: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     data_hash: str = ""
+    timestamp: dict[str, str] = field(default_factory=dict)
 
 
 def prepare(xs: list[Selected], ys: list[Selected], prep: Prep) -> Prepared:
@@ -59,24 +69,44 @@ def prepare(xs: list[Selected], ys: list[Selected], prep: Prep) -> Prepared:
     if len(y_columns) != 1:
         raise FitError(f"y must give one column; it gives {y_columns}.")
     units = {c: u for part in xs + ys for c, u in part.units.items()}
-    data = pd.concat([p.frame for p in xs + ys], axis=1, join=prep.align).sort_index()
-    steps: list[dict[str, Any]] = [
-        {"step": "align", "how": prep.align, "rows": len(data)}
-    ]
-    if len(data) > prep.max_rows:
+    raw = sum(len(p.frame) for p in xs + ys)
+    if raw > prep.max_rows:
         raise FitError(
-            f"The selected data has {len(data)} rows, more than max_rows="
+            f"The selected data has {raw} rows, more than max_rows="
             f"{prep.max_rows}; narrow the window or resample."
         )
+    marks: dict[str, str] = {}
+    shifts: dict[str, str | None] = {}
+    frames = []
+    for part in xs + ys:
+        mark = prep.timestamp or part.timestamp
+        frame, shift = _period_starts(part, mark, prep)
+        frames.append(frame)
+        marks.update(dict.fromkeys(part.frame.columns, mark))
+        shifts.update(dict.fromkeys(part.frame.columns, shift))
+    steps: list[dict[str, Any]] = [
+        {
+            "step": "timestamp",
+            "marks": marks,
+            "shift": shifts,
+            "rows": sum(len(f) for f in frames),
+        }
+    ]
     if prep.resample is not None:
-        data = data.resample(prep.resample.freq).agg(prep.resample.agg)
         steps.append(
             {
                 "step": "resample",
                 "freq": prep.resample.freq,
                 "agg": prep.resample.agg,
-                "rows": len(data),
+                "rows": sum(len(f) for f in frames),
             }
+        )
+    data = pd.concat(frames, axis=1, join=prep.align).sort_index()
+    steps.append({"step": "align", "how": prep.align, "rows": len(data)})
+    if len(data) > prep.max_rows:
+        raise FitError(
+            f"The selected data has {len(data)} rows, more than max_rows="
+            f"{prep.max_rows}; narrow the window or resample."
         )
     data = _gaps(data, prep, steps)
     if data.empty:
@@ -92,7 +122,62 @@ def prepare(xs: list[Selected], ys: list[Selected], prep: Prep) -> Prepared:
         },
     )
     prepared.data_hash = data_hash(prepared.X, prepared.y)
+    prepared.timestamp = marks
     return prepared
+
+
+def _period_starts(
+    part: Selected, mark: str, prep: Prep
+) -> tuple[pd.DataFrame, str | None]:
+    """Label one selector's rows by the start of the period each describes.
+
+    Then keep the periods starting in its window, ``[start, end)``.
+
+    Returns:
+        The relabelled frame, and how far its stamps moved back (``None``
+        when resampled or already period starts).
+    """
+    frame, shift = part.frame, None
+    if prep.resample is not None:
+        closed = "right" if mark == "end" else "left"
+        frame = frame.resample(
+            prep.resample.freq, closed=closed, label="left", origin="epoch"
+        ).agg(prep.resample.agg)
+    elif mark == "end" and len(frame):
+        spacing = _spacing(frame, part)
+        frame = frame.set_axis(frame.index - spacing)
+        shift = _duration(spacing)
+    keep = pd.Series(True, index=frame.index)
+    if part.start is not None:
+        keep &= frame.index >= part.start
+    if part.end is not None:
+        keep &= frame.index < part.end
+    return frame[keep.to_numpy()], shift
+
+
+def _spacing(frame: pd.DataFrame, part: Selected) -> pd.Timedelta:
+    """The regular spacing of end-stamped rows, which a period spans."""
+    what = ", ".join(map(str, frame.columns))
+    if len(frame) < 2:
+        raise FitError(
+            f"Can't tell the period of {what}: one end-stamped row, so no spacing. "
+            "Set prep.resample, or timestamp: start."
+        )
+    gaps = pd.Series(frame.index).diff().dropna()
+    spacing = gaps.min()
+    if (gaps % spacing != pd.Timedelta(0)).any():
+        raise FitError(
+            f"{what} is stamped at each period's end, but its stamps aren't "
+            f"regular (every {spacing} or a whole multiple), so its periods "
+            "aren't known. Set prep.resample to bin it."
+        )
+    return spacing
+
+
+def _duration(spacing: pd.Timedelta) -> str:
+    """``spacing`` as a pandas offset string, e.g. ``"1h"``."""
+    text = pd.tseries.frequencies.to_offset(spacing).freqstr
+    return text if text[0].isdigit() else f"1{text}"
 
 
 def _gaps(data: pd.DataFrame, prep: Prep, steps: list[dict[str, Any]]) -> pd.DataFrame:

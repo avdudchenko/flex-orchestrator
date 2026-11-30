@@ -27,7 +27,13 @@ def tiny_build(spec, **overrides):
 
 
 def hourly_grid(spec_or_model):
+    """The spec's hours; with ``scopes``, a time axis per scope, like a design."""
     spec = getattr(spec_or_model, "spec", spec_or_model)
+    if "scopes" in spec:
+        return {
+            scope: pd.date_range(start, periods=spec["steps"], freq="h")
+            for scope, start in spec["scopes"].items()
+        }
     return pd.date_range(spec["start"], periods=spec["steps"], freq="h")
 
 
@@ -41,7 +47,12 @@ HOOKS = HookSet(
     time_grid=hourly_grid,
     apply_values=record_values,
 )
-DEMAND = {"dataset": "ops", "columns": ["demand"], "rename": {"demand": "plant.d"}}
+DEMAND = {
+    "dataset": "ops",
+    "timestamp": "start",
+    "columns": ["demand"],
+    "rename": {"demand": "plant.d"},
+}
 LINES = {
     "type": "model_inputs",
     "name": "line",
@@ -51,6 +62,7 @@ LINES = {
             "inputs": [
                 {
                     "dataset": "ops",
+                    "timestamp": "start",
                     "columns": ["feed_a"],
                     "rename": {"feed_a": "plant.f"},
                 }
@@ -61,6 +73,7 @@ LINES = {
             "inputs": [
                 {
                     "dataset": "ops",
+                    "timestamp": "start",
                     "columns": ["feed_b"],
                     "rename": {"feed_b": "plant.f"},
                 },
@@ -124,7 +137,12 @@ def test_cases_set_model_inputs_too(orch):
     case = {
         "name": "feed_b",
         "model_inputs": [
-            {"dataset": "ops", "columns": ["feed_b"], "rename": {"feed_b": "plant.f"}}
+            {
+                "dataset": "ops",
+                "timestamp": "start",
+                "columns": ["feed_b"],
+                "rename": {"feed_b": "plant.f"},
+            }
         ],
     }
     run = orch.execute_study(
@@ -140,6 +158,31 @@ def test_a_variable_set_both_ways_is_an_error(orch):
     [result] = run.results
     assert result.status == "error"
     assert "set both by model_inputs and by a variable" in result.error
+
+
+def test_each_time_block_gets_its_own_data(orch):
+    scoped = {"scopes": {"h1": "2025-07-08", "h2": "2025-07-09"}, "steps": 2}
+    orch.store_model_spec("scoped", scoped)
+    run = orch.execute_study(
+        study(base_model_spec="scoped", sweeps=[], output_name="scoped")
+    )
+    assert run.counts() == {"succeeded": 1}
+    result = orch.result("scoped")
+    assert {path: v["value"] for path, v in result.overrides.items()} == {
+        "h1.plant.d": [24.0, 25.0],
+        "h2.plant.d": [48.0, 49.0],
+    }
+    assert [(m["scope"], m["paths"]) for m in result.model_inputs] == [
+        ("h1", ["h1.plant.d"]),
+        ("h2", ["h2.plant.d"]),
+    ]
+    # A variable sweep of the same path collides with every time block's.
+    sweep = {"type": "variable", "path": "plant.d", "values": [1.0]}
+    run = orch.execute_study(
+        study(base_model_spec="scoped", sweeps=[sweep], output_name="clash")
+    )
+    [clash] = run.results
+    assert clash.status == "error" and "['plant.d'] are set both" in clash.error
 
 
 def test_a_failed_input_is_an_error_result(orch):
@@ -173,7 +216,12 @@ def test_inputs_applied_to_a_built_model(orch):
     found = orch.apply_model_inputs(model, DEMAND)  # one entry, or a list
     assert model.applied == found.values
     assert model.applied["plant.d"]["value"] == [24.0, 25.0, 26.0]
-    feed = {"dataset": "ops", "columns": ["feed_a"], "rename": {"feed_a": "plant.f"}}
+    feed = {
+        "dataset": "ops",
+        "timestamp": "start",
+        "columns": ["feed_a"],
+        "rename": {"feed_a": "plant.f"},
+    }
     orch.apply_model_inputs(model, [feed, {**DEMAND, "reduce": "last"}])
     assert model.applied["plant.d"] == {"value": 26.0, "units": "m^3/hr"}
     stored = orch.store_model_results("built", model, fake_solve(model))
