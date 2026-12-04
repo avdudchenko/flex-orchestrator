@@ -9,6 +9,9 @@ description = "Run, store and query flex-pse studies on an Acquirium experiment 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    # flex-signal is not on PyPI yet: the conda env files install it from a pinned
+    # git SHA on main before this package. It does the data handoff to models.
+    "flex-signal",
     "pydantic>=2",
     "polars>=1",
     "pandas>=2",

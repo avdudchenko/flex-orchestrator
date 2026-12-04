@@ -105,12 +105,13 @@ def _prepared(
 ) -> preparation.Prepared:
     """The plan's data, loaded and prepared once per distinct selection."""
     key = json.dumps(
-        plan.model_dump(mode="json", include={"X", "y", "window", "prep"}),
+        plan.model_dump(mode="json", include={"X", "y", "prep"}),
         sort_keys=True,
     )
     if key not in cache:
-        xs = [selectors.load(orch, s, plan.window) for s in _listed(plan.X)]
-        ys = [selectors.load(orch, s, plan.window) for s in _listed(plan.y)]
+        window = preparation.read_window(plan.prep)
+        xs = [selectors.load(orch, s, window) for s in _listed(plan.X)]
+        ys = [selectors.load(orch, s, window) for s in _listed(plan.y)]
         cache[key] = preparation.prepare(xs, ys, plan.prep)
     return cache[key]
 

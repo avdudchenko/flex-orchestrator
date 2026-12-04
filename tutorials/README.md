@@ -12,6 +12,7 @@ outputs; they aren't part of the pip package.
 | [`03_surrogates.py`](03_surrogates.py) | Fitting surrogates from operating data, storing and applying them, and checking each model's energy against the true curve; the same as a study's `fits` and `surrogate` sweep |
 | [`04_studies_and_sweeps.py`](04_studies_and_sweeps.py) | Study configs: the sweep types, planning with a dry run, `product` and `zip`, cases, comparing results, and exporting a study |
 | [`05_design_studies.py`](05_design_studies.py) | Horizons; a demand projection per modeled year, set with `horizon[2030,*]`; how the data was lined up with each horizon's time steps; sizing; a sweep over demand scenarios; rebuilding a solved model |
+| [`06_cleaning_and_forecasting.py`](06_cleaning_and_forecasting.py) | flex-signal with the orchestrator: cleaning a faulty meter with a pipeline (flags, imputation), forecasting it and backtesting the forecaster, planning the plant on each forecast with a `model_inputs` sweep, and holding each plan to the real demand |
 
 ## Running one
 
@@ -35,5 +36,6 @@ saves it with its outputs, as the docs publish it.
 
 - `NN_<topic>.py`: the notebooks.
 - `tutorial_data.py`: what they share: the RO plant of tutorials 1 to 4 (its
-  model, operating data and tariff prices) and tutorial 5's demand data.
+  model, operating data and tariff prices), tutorial 5's demand data, and
+  tutorial 6's town demand and faulty meter.
 - `assets/`: the design flowsheet and the RO plant's tariff file.

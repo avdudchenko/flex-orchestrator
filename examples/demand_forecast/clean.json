@@ -1,0 +1,52 @@
+{
+  "schema_version": "0.1.0",
+  "name": "clean_demand",
+  "steps": [
+    {
+      "kind": "range",
+      "streams": [
+        "demand"
+      ],
+      "min": 0.0,
+      "max": 200.0
+    },
+    {
+      "kind": "stuck",
+      "streams": [
+        "demand"
+      ],
+      "min_duration": "4h"
+    },
+    {
+      "kind": "rate_of_change",
+      "streams": [
+        "demand"
+      ],
+      "max_rate": 25.0,
+      "reset_after": 3
+    },
+    {
+      "kind": "align",
+      "freq": "1h"
+    },
+    {
+      "kind": "interpolate",
+      "streams": [
+        "demand"
+      ],
+      "max_gap": "3h"
+    },
+    {
+      "kind": "kalman",
+      "streams": [
+        "demand"
+      ],
+      "seasonal": [
+        {
+          "period": "1D",
+          "harmonics": 3
+        }
+      ]
+    }
+  ]
+}

@@ -101,7 +101,11 @@ model_inputs:
 
 Each column's data is read over the model's horizon, converted to the plant's
 time zone, resampled onto the model's time steps, and its gaps filled
-(`gaps`, `limit`). With `reduce`, it becomes one number instead. Every result
+(`gaps`, `limit`). With `reduce`, it becomes one number instead. The fields
+that line the data up are flex-signal's
+[`GridOptions`](https://github.com/flex-pse/flex-signal), and its
+`to_grid` does the work, so a script using flex-signal directly and a study
+config line data up the same way. Every result
 records where its inputs came from: the data read, the window, the steps
 filled, and a hash of the values.
 
@@ -160,19 +164,22 @@ model_inputs:
 - **The recorded window** is in the plant's wall clock (the entry's
   `timezone`), like the model's time steps, not in UTC. Each record also
   keeps the entry's `timestamp`.
+- **End-stamped data coarser than the steps** (hourly readings on 15-minute
+  steps) is first moved back by its spacing, to the start of its period, so
+  each hour's value lands on the steps of that hour and isn't a step late.
 - **Fits follow the same rule.** A fit's `X` and `y` selectors take
   `timestamp` too, with the same defaults, and `prep.timestamp` overrides
-  them all. Before the selectors are joined, each one's rows are labelled by
-  the start of the period they describe: `end` data moves back one spacing,
-  or with `prep.resample` each bin takes `(t, t + freq]` and is labelled `t`.
-  The fit's window then keeps the periods starting in `[start, end)`. A
+  them all. `prep` is flex-signal's `FitPrep`, and its `fit_data` prepares
+  the data: before the selectors are joined, each one's rows are labelled by
+  the start of the period they describe (`end` data moves back one spacing,
+  or with `prep.resample` each bin takes `(t, t + freq]` and is labelled `t`).
+  `prep.start` and `prep.end` then keep the rows labelled in `[start, end)`. A
   surrogate reads its training index as flex-pse reads its steps, and an
   ARIMA surrogate's `history` is dated by it, so a fit that ends at `D`
   carries on exactly where a model input starting at `D` begins: its last
   row is the period before `D` (the sample stamped `D`), and the model's
   first step is the sample stamped `D + dt`. The fit records each column's
-  mark (`steps`, and each selector's provenance). flex-signal's `fit_data`
-  works the same way.
+  mark (`steps`, and each selector's provenance).
 
 ### Models with several time blocks
 

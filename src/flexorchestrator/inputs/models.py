@@ -3,42 +3,38 @@
 An entry is a fit selector (``dataset``, ``result``, ``ref_uris``,
 ``streams``, ``resolve`` or ``sparql``, with ``start``, ``end``, ``units``,
 ``rename`` and ``timestamp``) plus how its data is lined up with the model's
-time steps. After ``rename``, each column's name is the model path it sets.
+time steps: the fields of flex-signal's
+:class:`~flexsignal.handoff.GridOptions`, with its names, defaults and checks.
+After ``rename``, each column's name is the model path it sets.
 
 Plain pydantic, so a study config carries it as data.
 """
 
-import zoneinfo
-from typing import Literal
+import copy
+from typing import Any
 
-import pandas as pd
-from pydantic import Field, field_validator, model_validator
+from flexsignal.handoff import GridOptions, GridResample
+from flexsignal.handoff.options import GridGaps, Reduce
+from pydantic import Field, ValidationError, model_validator
 
 from flexorchestrator.fitting.models import Selector, _Strict
 
-Agg = Literal["mean", "sum", "min", "max", "median", "first", "last"]
-Gaps = Literal["interpolate", "ffill", "zero", "error"]
-Reduce = Literal["mean", "last", "first", "min", "max", "median"]
+ALIGNMENT = tuple(name for name in GridOptions.model_fields if name != "timestamp")
+"""tuple[str, ...]: The fields of an entry that say how it's lined up; the rest
+select its data. ``timestamp`` does both, and belongs to the selector."""
 
 
-class InputResample(_Strict):
-    """How the samples in one time step combine.
-
-    Which samples a step takes is set by the entry's ``timestamp`` (see
-    :class:`~flexorchestrator.fitting.models.Selector`). With
-    ``agg: sum`` and data coarser than the steps (hourly kWh on 15-minute
-    steps), each sample's amount is split evenly over the steps its period
-    covers. That needs the data's spacing to be a whole number of steps.
-
-    Attributes:
-        agg: How the samples in one step combine.
-    """
-
-    agg: Agg = "mean"
+def _grid(name: str) -> Any:
+    """GridOptions' field ``name``: its default, constraints and description."""
+    return copy.deepcopy(GridOptions.model_fields[name])
 
 
 class ModelInput(Selector):
     """One ``model_inputs`` entry: a selector, then its alignment.
+
+    The alignment fields are :class:`flexsignal.handoff.GridOptions`', and
+    :func:`flexsignal.handoff.to_grid` does the alignment. The selector's
+    ``timestamp`` says which samples a step takes.
 
     Attributes:
         timezone: The facility's time zone (an IANA name such as
@@ -47,7 +43,9 @@ class ModelInput(Selector):
             lined up with the model's (naive) time steps. ``UTC`` by default:
             data stored in UTC means a model in UTC.
         resample: How the samples in one time step combine; ``mean`` by
-            default.
+            default. With ``agg: sum`` and data coarser than the steps (hourly
+            kWh on 15-minute steps), each sample's amount is split evenly over
+            the steps its period covers.
         gaps: A time step with no value is filled by ``interpolate`` (in
             time, the default), ``ffill`` (the last value carried forward) or
             ``zero``; ``error`` refuses any gap.
@@ -64,42 +62,28 @@ class ModelInput(Selector):
             29 February reads 28 February when the data year has none.
     """
 
-    timezone: str = "UTC"
-    resample: InputResample | None = None
-    gaps: Gaps = "interpolate"
-    limit: int | None = Field(default=None, ge=1)
-    reduce: Reduce | None = None
-    offset: str | None = None
-    data_years: dict[int, int] | None = None
-
-    @field_validator("timezone")
-    @classmethod
-    def _known_zone(cls, value: str) -> str:
-        try:
-            zoneinfo.ZoneInfo(value)
-        except (zoneinfo.ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError(f"unknown time zone {value!r}") from exc
-        return value
-
-    @field_validator("offset")
-    @classmethod
-    def _an_offset(cls, value: str | None) -> str | None:
-        if value is not None:
-            try:
-                pd.Timedelta(value)
-            except ValueError as exc:
-                raise ValueError(f"offset {value!r} isn't a duration") from exc
-        return value
+    timezone: str = _grid("timezone")
+    resample: GridResample | None = _grid("resample")
+    gaps: GridGaps = _grid("gaps")
+    limit: int | None = _grid("limit")
+    reduce: Reduce | None = _grid("reduce")
+    offset: str | None = _grid("offset")
+    data_years: dict[int, int] | None = _grid("data_years")
 
     @model_validator(mode="after")
-    def _reduce_alone(self) -> "ModelInput":
-        if self.reduce is not None:
-            given = {"resample", "gaps", "limit"} & self.model_fields_set
-            if given:
-                raise ValueError(
-                    f"reduce gives one number, so {sorted(given)} don't apply"
-                )
+    def _valid_alignment(self) -> "ModelInput":
+        try:
+            self.grid_options()
+        except ValidationError as exc:
+            raise ValueError(
+                "; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors())
+            ) from None
         return self
+
+    def grid_options(self) -> GridOptions:
+        """Return the entry's alignment as flex-signal's ``GridOptions``."""
+        given = self.model_dump(include=set(ALIGNMENT), exclude_unset=True)
+        return GridOptions(**given, timestamp=self.timestamp)
 
 
 class InputSet(_Strict):

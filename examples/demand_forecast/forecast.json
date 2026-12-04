@@ -1,0 +1,23 @@
+{
+  "schema_version": "0.1.0",
+  "name": "forecast_demand",
+  "steps": [
+    {
+      "kind": "forecast_regression",
+      "streams": [
+        "demand"
+      ],
+      "horizon": "2D",
+      "fourier": [
+        {
+          "period": "1D",
+          "harmonics": 4
+        },
+        {
+          "period": "7D",
+          "harmonics": 3
+        }
+      ]
+    }
+  ]
+}

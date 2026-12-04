@@ -1,8 +1,8 @@
 # Installation
 
-flex-pse isn't on PyPI yet, so install from the conda environment files in the
-repository. They install flex-pse, Acquirium and the solvers, then this
-package:
+flex-pse and flex-signal aren't on PyPI yet, so install from the conda
+environment files in the repository. They install flex-pse, flex-signal,
+Acquirium and the solvers, then this package:
 
 ```
 git clone https://github.com/flex-pse/flex-orchestrator.git
@@ -12,8 +12,10 @@ conda env create -f environment-dev.yml    # development: tests, linters and doc
 idaes get-extensions                       # IPOPT, if you need it
 ```
 
-`environment.yml` pins flex-pse and Acquirium to fixed git commits, so two
-installs made from the same file get the same versions. `environment-dev.yml`
+`environment.yml` pins flex-pse, flex-signal and Acquirium to fixed git
+commits, so two installs made from the same file get the same versions.
+flex-signal is a core dependency: it lines stored data up with a model's time
+steps and prepares fit data. `environment-dev.yml`
 pins the same versions and adds the test and documentation tools.
 
 ## Optional parts

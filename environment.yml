@@ -19,3 +19,6 @@ dependencies:
       # Acquirium main (b7f6fc8, 2026-11-09, the v0.4.0a9 release commit), pinned by SHA.
       # We track main rather than PyPI; move the SHA forward deliberately and rerun the suite.
       - "acquirium @ git+https://github.com/DataDrivenCPS/acquirium.git@b7f6fc8a764345dd172e9217cc25f255255493ad"
+      # flex-signal main (7e9b12c, 2026-12, PR #6 merged), pinned by SHA: it isn't
+      # released yet. Move the SHA forward deliberately and rerun the suite.
+      - "flex-signal @ git+https://github.com/flex-pse/flex-signal.git@7e9b12c2c3f09c09e38d052baaf9f64a00ded3ac"

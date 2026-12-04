@@ -254,7 +254,7 @@ class TimeGridFn(Protocol):
             with several time blocks returns ``{scope: DatetimeIndex}``, where
             the scope is the path of the block holding each time block
             (``"horizon[2030,7]"``); each model input path is then lined up
-            with the nearest one above it (:mod:`flexorchestrator.inputs.scopes`).
+            with the nearest one above it (:func:`flexsignal.handoff.targets`).
         """
 
 

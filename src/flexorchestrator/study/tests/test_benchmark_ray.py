@@ -132,7 +132,7 @@ FITS = [
             {
                 "name": "linear_week4",
                 "regressor": "multilinear",
-                "window": {"start": "2025-06-22T00:00:00Z"},
+                "prep": {"start": "2025-06-22T00:00:00Z"},
             },
         ],
     }

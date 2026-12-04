@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
+from flexsignal.core.meta import DEFAULT_TIMESTAMP, TimestampMark
 
 from flexorchestrator.backend.base import to_utc
 from flexorchestrator.data import DATA_KIND, MANIFEST
@@ -46,16 +47,12 @@ class Selected:
         units: ``{column: Pyomo unit or None}``.
         provenance: What the selector resolved to.
         timestamp: What the stamps mark (the selector's ``timestamp``).
-        start: The window it read from, UTC (``None``: open).
-        end: The window it read to, UTC, inclusive (``None``: open).
     """
 
     frame: pd.DataFrame
     units: dict[str, str | None]
     provenance: dict[str, Any] = field(default_factory=dict)
-    timestamp: str = "end"
-    start: Any = None
-    end: Any = None
+    timestamp: TimestampMark = DEFAULT_TIMESTAMP
 
 
 def load(orch: Any, selector: Selector, window: Window | None = None) -> Selected:
@@ -89,8 +86,7 @@ def load(orch: Any, selector: Selector, window: Window | None = None) -> Selecte
             + (f" between {start} and {end}" if start or end else "")
             + "."
         )
-    found.timestamp = selector.timestamp or "end"
-    found.start, found.end = start, end
+    found.timestamp = selector.timestamp or DEFAULT_TIMESTAMP
     found.provenance.update(
         {
             "rows": len(found.frame),

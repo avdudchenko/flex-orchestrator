@@ -5,9 +5,11 @@ from collections.abc import Mapping
 from typing import Any
 
 import pyomo.environ as pyo
-from flexops import apply_spec, build_model
+from flexops import build_model
+from flexsignal.integrations import flexpse as signal_flexpse
 
 from flexorchestrator.errors import SpecError
+from flexorchestrator.signals import reraised
 from flexorchestrator.specs import is_design_spec
 
 
@@ -64,26 +66,17 @@ def with_overrides(spec: dict, overrides: Mapping[str, Any]) -> dict:
             time point, or a ``{time index: value}`` mapping.
 
     Returns:
-        The new spec. Its ``fix`` elements are named ``"override:<path>"``.
+        The new spec. Its ``fix`` elements are named ``"override:<path>"``
+        (:func:`flexsignal.integrations.flexpse.apply_values` on a spec).
+
+    Raises:
+        SpecError: If a costing path runs into a value that isn't a dict.
 
     Example:
         >>> with_overrides(spec, {"demo.pump.flow_in": 10.0})  # doctest: +SKIP
     """
-    elements = copy.deepcopy(spec["elements"])
-    costing = {e["name"]: e for e in elements if e.get("kind") == "costing"}
-    fixes = []
-    for path, value in overrides.items():
-        head, _, rest = path.partition(".")
-        if head in costing and rest.partition(".")[0] in costing[head]:
-            _set_field(costing[head], rest.split("."), value, path)
-            continue
-        element = {"kind": "fix", "name": f"override:{path}", "variable": path}
-        if isinstance(value, Mapping) and set(value) == {"value", "units"}:
-            element.update(value)
-        else:
-            element["value"] = value
-        fixes.append(element)
-    return {**spec, "elements": [*elements, *fixes]}
+    with reraised(SpecError):
+        return signal_flexpse.apply_values(spec, overrides)
 
 
 def apply_values(model: pyo.Block, values: Mapping[str, Any]) -> None:
@@ -97,7 +90,8 @@ def apply_values(model: pyo.Block, values: Mapping[str, Any]) -> None:
 
     The values are checked against the variables' bounds and applied together
     (:func:`flexops.apply_spec`), all or nothing for each time block. A later
-    apply of a point replaces an earlier one.
+    apply of a point replaces an earlier one. A path naming a mutable Param
+    sets it. This is :func:`flexsignal.integrations.flexpse.apply_values`.
 
     Args:
         model: The built model, changed in place.
@@ -109,28 +103,10 @@ def apply_values(model: pyo.Block, values: Mapping[str, Any]) -> None:
         flexcore.exceptions.FlexConfigError: If a path names no variable, or a
             value doesn't fit it.
         SpecError: If the model has several time blocks and a path is under
-            none of them.
+            none of them, or a Param can't be set.
     """
-    # Imported here: flexpse.timegrid imports this module's package.
-    from flexorchestrator.flexpse.timegrid import time_scopes
-    from flexorchestrator.inputs.scopes import scope_of
-
-    scopes = time_scopes(model)
-    if len(scopes) <= 1:
-        apply_spec(model, with_overrides({"elements": []}, values)["elements"])
-        return
-    grouped: dict[str, dict[str, Any]] = {}
-    for path, value in values.items():
-        scope = scope_of(path, scopes)
-        if scope is None:
-            raise SpecError(
-                f"Can't fix {path!r}: the model has several time blocks and it is "
-                f"under none of them. Name it from one of {sorted(scopes)}."
-            )
-        relative = path[len(scope) + 1 :] if scope else path
-        grouped.setdefault(scope, {})[relative] = value
-    for scope, group in grouped.items():
-        apply_spec(scopes[scope], with_overrides({"elements": []}, group)["elements"])
+    with reraised(SpecError):
+        signal_flexpse.apply_values(model, values)
 
 
 def refuse_design_model(model: pyo.Block, action: str) -> None:

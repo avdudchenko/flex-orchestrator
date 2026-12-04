@@ -1,7 +1,8 @@
 """Fit surrogates from stored data: the ``fit_surrogate`` command.
 
 Data comes from :class:`Selector` objects (a dataset, a stored result, or
-general-store streams), is prepared (:class:`Prep`), and is fitted by a
+general-store streams), is prepared (flex-signal's
+:class:`~flexsignal.handoff.FitPrep`), and is fitted by a
 regressor named by a flex-pse ``SurrogateType`` or an import string. Each fit
 stores a surrogate spec in ``<s>::specs`` and a fit run, with its training-data
 provenance, in ``<s>::fits``.
@@ -23,8 +24,6 @@ from flexorchestrator.fitting.models import (
     FitPlan,
     FitRecord,
     FitSummary,
-    Prep,
-    Resample,
     Selector,
     StreamName,
     Validation,
@@ -37,8 +36,6 @@ __all__ = [
     "FitPlan",
     "FitRecord",
     "FitSummary",
-    "Prep",
-    "Resample",
     "Selector",
     "StreamName",
     "Validation",
