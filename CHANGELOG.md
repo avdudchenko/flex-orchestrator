@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- Outdated results and re-runs. Every result now also records the git commit
+  of flex-orchestrator and flex-pse when they were installed from git
+  (`flexorch_commit`, `flexpse_commit`). `result(tag).version_check()` says
+  whether a result was produced by other versions than the installed ones.
+  `rerun_result(tag)` runs it again with the installed versions (same spec,
+  overrides, model-input values, hooks and exported components), stores it as
+  `<tag>.rerun-<n>` with `flexorch_rerun_of` in its metadata, and returns
+  `compare_results()` of the two: whether every value matches within a
+  tolerance, and which keys changed. The original result is never changed.
 - `Orchestrator.submit_study` starts a study in the background and returns a
   job id; `study_status(job_id)` reports its state (`running`, `succeeded`,
   `failed`, `cancelled`), tasks done of total, the last message, counts and,
