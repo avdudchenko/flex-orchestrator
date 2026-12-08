@@ -192,12 +192,19 @@ def _(growth, metered_demand, projection):
 @app.cell
 def _(alt, metered, naive, pd, projections):
     def first_day(frame, label):
-        """The first day of each month of ``frame``, by hour of day."""
-        day = frame[frame.index.day == 1]
+        """The first day of each month of ``frame``, by hour of day.
+
+        Each reading is stamped at the end of its 15 minutes, so it is placed
+        at its period's start: the reading stamped 1 February 00:00 is 31
+        January's last.
+        """
+        starts = frame.index - pd.Timedelta("15min")
+        day = frame[starts.day == 1]
+        starts = starts[starts.day == 1]
         return pd.DataFrame(
             {
-                "hour": day.index.hour + day.index.minute / 60,
-                "month": day.index.strftime("%B"),
+                "hour": starts.hour + starts.minute / 60,
+                "month": starts.strftime("%B"),
                 "flow": day["flow"].to_numpy(),
                 "data": label,
                 "time": naive(day.index),

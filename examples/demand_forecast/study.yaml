@@ -1,0 +1,26 @@
+# Plan the RO plant's two days (8 and 9 July 2025) on each demand dataset the
+# example stores. The product delivers what the town asks for each hour.
+base_model_spec: town_supply
+sweeps:
+  - type: model_inputs
+    name: demand
+    values:
+      - label: forecast # flex-signal's regression forecast (forecast.json)
+        inputs:
+          - dataset: demand_forecast
+            rename: {demand: plant.product.delivery}
+      - label: flat # no forecast: last week's average, every hour
+        inputs:
+          - dataset: demand_flat
+            rename: {demand: plant.product.delivery}
+      - label: actual # the demand that came: the best any plan could do
+        inputs:
+          - dataset: demand_actual
+            rename: {demand: plant.product.delivery}
+export:
+  include:
+    - plant.ro.permeate
+    - plant.product.delivery
+    - plant.tank.volume
+    - costing.aggregate_operating_cost
+output_name: "plan_{demand}"

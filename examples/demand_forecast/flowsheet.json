@@ -1,0 +1,209 @@
+{
+  "schema_version": "0.1.1",
+  "name": "ro_plant",
+  "elements": [
+    {
+      "start_date": "2025-07-08",
+      "end_date": "2025-07-10",
+      "time_step": "1 h",
+      "kind": "time"
+    },
+    {
+      "property_class": "SimpleAqueousFlow",
+      "options": {},
+      "kind": "property_package",
+      "name": "properties"
+    },
+    {
+      "kind": "costing",
+      "name": "costing",
+      "tariff_source": "tariff.csv",
+      "currency": "USD",
+      "fixed_operating_cost": 0.0,
+      "prorate_monthly_charges": true,
+      "lifetime_years": 20.0,
+      "discount_rate": 0.08
+    },
+    {
+      "kind": "plant",
+      "name": "plant"
+    },
+    {
+      "kind": "unit",
+      "name": "plant.feed",
+      "unit_model_class": "Feed",
+      "construction_options": {
+        "max_withdrawal": {
+          "value": 300.0,
+          "units": "m^3/h"
+        }
+      },
+      "property_package": "auto",
+      "connections": [
+        {
+          "port": "outlet_a",
+          "to": "plant.ro.inlet",
+          "name": "feed_to_ro",
+          "directed": true
+        }
+      ],
+      "io_variables": [
+        {
+          "name": "flow_vol_phase",
+          "role": "output",
+          "units": "m^3/h",
+          "time_indexed": true
+        }
+      ]
+    },
+    {
+      "kind": "unit",
+      "name": "plant.ro",
+      "unit_model_class": "ReverseOsmosis",
+      "construction_options": {
+        "recovery": 0.5,
+        "energy_intensity": {
+          "value": 3.0,
+          "units": "kWh/m^3"
+        }
+      },
+      "property_package": "auto",
+      "costing_package": "auto",
+      "connections": [
+        {
+          "port": "outlet_a",
+          "to": "plant.tank.inlet",
+          "name": "ro_to_tank",
+          "directed": true
+        },
+        {
+          "port": "outlet_b",
+          "to": "plant.brine.inlet_a",
+          "name": "ro_to_brine",
+          "directed": true
+        }
+      ],
+      "io_variables": [
+        {
+          "name": "flow_vol_phase",
+          "role": "input",
+          "units": "m^3/h",
+          "time_indexed": true
+        },
+        {
+          "name": "flow_vol_phase",
+          "role": "output",
+          "units": "m^3/h",
+          "time_indexed": true
+        },
+        {
+          "name": "flow_vol_phase",
+          "role": "output",
+          "units": "m^3/h",
+          "time_indexed": true
+        },
+        {
+          "name": "power_electrical",
+          "role": "output",
+          "units": "kW",
+          "time_indexed": true
+        }
+      ]
+    },
+    {
+      "kind": "unit",
+      "name": "plant.tank",
+      "unit_model_class": "Tank",
+      "construction_options": {
+        "max_volume": {
+          "value": 400.0,
+          "units": "m^3"
+        },
+        "initial_volume": {
+          "value": 200.0,
+          "units": "m^3"
+        },
+        "cyclic": true
+      },
+      "property_package": "auto",
+      "connections": [
+        {
+          "port": "outlet",
+          "to": "plant.product.inlet_a",
+          "name": "tank_to_product",
+          "directed": true
+        }
+      ],
+      "io_variables": [
+        {
+          "name": "flow_vol_phase",
+          "role": "input",
+          "units": "m^3/h",
+          "time_indexed": true
+        },
+        {
+          "name": "flow_vol_phase",
+          "role": "input",
+          "units": "m^3/h",
+          "time_indexed": true
+        },
+        {
+          "name": "volume",
+          "role": "output",
+          "units": "m^3",
+          "time_indexed": true
+        }
+      ]
+    },
+    {
+      "kind": "unit",
+      "name": "plant.product",
+      "unit_model_class": "Product",
+      "construction_options": {
+        "max_demand": {
+          "value": 200.0,
+          "units": "m^3/h"
+        },
+        "min_demand": {
+          "value": 0.0,
+          "units": "m^3/h"
+        }
+      },
+      "property_package": "auto",
+      "connections": [],
+      "io_variables": [
+        {
+          "name": "flow_vol_phase",
+          "role": "input",
+          "units": "m^3/h",
+          "time_indexed": true
+        }
+      ]
+    },
+    {
+      "kind": "unit",
+      "name": "plant.brine",
+      "unit_model_class": "Product",
+      "construction_options": {},
+      "property_package": "auto",
+      "connections": [],
+      "io_variables": [
+        {
+          "name": "flow_vol_phase",
+          "role": "input",
+          "units": "m^3/h",
+          "time_indexed": true
+        }
+      ]
+    },
+    {
+      "kind": "objective",
+      "name": "objective",
+      "expression": "cost",
+      "costing_package": "auto",
+      "sense": "minimize"
+    }
+  ],
+  "fix_on_violation": "error",
+  "fix_tolerance": 1e-09
+}

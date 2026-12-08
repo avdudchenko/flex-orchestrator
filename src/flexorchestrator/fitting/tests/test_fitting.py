@@ -10,13 +10,13 @@ from datetime import UTC, datetime, timedelta
 import numpy as np
 import pandas as pd
 import pytest
+from flexsignal.handoff import FitPrep
 
 from flexorchestrator.backend import MemoryBackend
 from flexorchestrator.errors import FitError, TagExistsError
 from flexorchestrator.export import ExportedSeries, ModelData
 from flexorchestrator.fitting import (
     FitParams,
-    Prep,
     Selector,
     regress,
     selectors,
@@ -287,17 +287,17 @@ def test_prepare_aligns_and_hashes():
     frame = ro_frame(6)
     xs = [selected(frame[["permeate"]].iloc[1:])]
     ys = [selected(frame[["power_electrical"]])]
-    inner = preparation.prepare(xs, ys, Prep())
+    inner = preparation.prepare(xs, ys, FitPrep())
     assert len(inner.X) == 5
     assert inner.steps[1] == {"step": "align", "how": "inner", "rows": 5}
-    again = preparation.prepare(xs, ys, Prep())
+    again = preparation.prepare(xs, ys, FitPrep())
     assert again.data_hash == inner.data_hash
     changed = preparation.prepare(
-        [selected(frame[["permeate"]].iloc[1:] + 1)], ys, Prep()
+        [selected(frame[["permeate"]].iloc[1:] + 1)], ys, FitPrep()
     )
     assert changed.data_hash != inner.data_hash
     with pytest.raises(FitError, match="have missing values"):
-        preparation.prepare(xs, ys, Prep(align="outer"))
+        preparation.prepare(xs, ys, FitPrep(align="outer"))
 
 
 @pytest.mark.parametrize(
@@ -311,7 +311,7 @@ def test_gap_handling(gaps, rows):
     result = preparation.prepare(
         [selected(frame[["permeate"]])],
         [selected(frame[["power_electrical"]])],
-        Prep(gaps=gaps, limit=1),
+        FitPrep(gaps=gaps, limit=1),
     )
     assert len(result.X) == rows
     assert result.steps[-1]["how"] == gaps
@@ -325,14 +325,14 @@ def test_interpolation_leaves_ends_and_long_gaps():
         preparation.prepare(
             [selected(frame[["permeate"]])],
             [selected(frame[["power_electrical"]])],
-            Prep(gaps="interpolate"),
+            FitPrep(gaps="interpolate"),
         )
     frame.iloc[:, 0] = np.nan
     with pytest.raises(FitError, match="no segment"):
         preparation.prepare(
             [selected(frame[["permeate"]])],
             [selected(frame[["power_electrical"]])],
-            Prep(gaps="longest_segment"),
+            FitPrep(gaps="longest_segment"),
         )
 
 
@@ -348,17 +348,17 @@ def ramp(first, last, freq="1h"):
     return pd.DataFrame({"x": (time - D) / HOUR}, time)
 
 
-def part(frame, timestamp="end", start=None, end=None, column=None):
+def part(frame, timestamp="end", column=None):
     frame = frame.rename(columns={"x": column}) if column else frame
     found = selected(frame)
-    found.timestamp, found.start, found.end = timestamp, start, end
+    found.timestamp = timestamp
     return found
 
 
 def test_end_stamped_rows_are_labelled_by_their_period_start():
     data = ramp(D - 6 * HOUR, D + 3 * HOUR)
-    y = part(data, end=D, column="y")
-    found = preparation.prepare([part(data, end=D)], [y], Prep())
+    y = part(data, column="y")
+    found = preparation.prepare([part(data)], [y], FitPrep(end=str(D)))
     # The row stamped D covers the hour before it: the last period before D.
     assert found.X.index[-1] == D - HOUR
     assert found.X["x"].iloc[-1] == 0.0  # the value stamped D
@@ -367,10 +367,11 @@ def test_end_stamped_rows_are_labelled_by_their_period_start():
         "step": "timestamp",
         "marks": {"x": "end", "y": "end"},
         "shift": {"x": "1h", "y": "1h"},
-        "rows": 14,
     }
     # Read as period starts, nothing moves, and the row stamped D is outside.
-    starts = preparation.prepare([part(data, end=D)], [y], Prep(timestamp="start"))
+    starts = preparation.prepare(
+        [part(data)], [y], FitPrep(timestamp="start", end=str(D))
+    )
     assert starts.X.index[-1] == D - HOUR
     assert starts.X["x"].iloc[-1] == -1.0
 
@@ -386,7 +387,7 @@ def test_resampled_end_stamps_bin_by_the_period_they_end():
     found = preparation.prepare(
         [part(data)],
         [part(data, column="y")],
-        Prep(resample={"freq": "1h", "agg": "max"}),
+        FitPrep(resample={"freq": "1h", "agg": "max"}),
     )
     # 00:15 to 01:00 end the quarters of 00:00 to 01:00.
     assert list(found.X.index) == [D, D + HOUR]
@@ -397,7 +398,7 @@ def test_end_and_start_stamped_columns_pair_by_period():
     ends = ramp(D + HOUR, D + 4 * HOUR)  # 01:00 ends the 00:00 period
     starts = ramp(D, D + 3 * HOUR) + 1.0  # the same values, by period start
     found = preparation.prepare(
-        [part(ends)], [part(starts, timestamp="start", column="y")], Prep()
+        [part(ends)], [part(starts, timestamp="start", column="y")], FitPrep()
     )
     assert list(found.X.index) == list(found.y.index)
     assert (found.X["x"] == found.y["y"]).all()
@@ -406,8 +407,8 @@ def test_end_and_start_stamped_columns_pair_by_period():
 def test_irregular_end_stamps_need_resampling():
     stamps = pd.DatetimeIndex([D, D + pd.Timedelta("40min"), D + pd.Timedelta("90min")])
     data = pd.DataFrame({"x": [0.0, 1.0, 2.0]}, stamps)
-    with pytest.raises(FitError, match="aren't regular"):
-        preparation.prepare([part(data)], [part(data, column="y")], Prep())
+    with pytest.raises(FitError, match="aren't evenly spaced"):
+        preparation.prepare([part(data)], [part(data, column="y")], FitPrep())
 
 
 def test_a_fit_ends_where_the_models_first_step_begins(orch):
@@ -417,10 +418,11 @@ def test_a_fit_ends_where_the_models_first_step_begins(orch):
 
     data = ramp(D - 12 * HOUR, D + 12 * HOUR)
     orch.store_data("ramp", data)
-    window = selectors.Window(end=D.to_pydatetime())
+    prep = FitPrep(end=str(D))
+    window = preparation.read_window(prep)
     xs = [selectors.load(orch, Selector(dataset="ramp"), window)]
     ys = [selectors.load(orch, Selector(dataset="ramp", rename={"x": "y"}), window)]
-    found = preparation.prepare(xs, ys, Prep())
+    found = preparation.prepare(xs, ys, prep)
     grid = pd.date_range("2025-01-27", periods=2, freq="h")
     model = resolve(orch, [ModelInput(dataset="ramp")], grid).values["x"]
     # The fit's last period is 23:00, from the sample stamped D; the model's
@@ -435,25 +437,27 @@ def test_resample_and_guards():
     resample = {"freq": "2h", "agg": "max"}
     # Hourly stamps 00:00 to 05:00, read as period ends: 2h bins (22, 00],
     # (00, 02], (02, 04], (04, 06], each labelled by its start.
-    result = preparation.prepare(xs, ys, Prep(resample=resample))
+    result = preparation.prepare(xs, ys, FitPrep(resample=resample))
     assert len(result.X) == 4
     assert result.steps[1]["step"] == "resample"
-    starts = preparation.prepare(xs, ys, Prep(resample=resample, timestamp="start"))
+    starts = preparation.prepare(xs, ys, FitPrep(resample=resample, timestamp="start"))
     assert len(starts.X) == 3
     with pytest.raises(FitError, match="more than max_rows=2"):
-        preparation.prepare(xs, ys, Prep(max_rows=2))
+        preparation.prepare(xs, ys, FitPrep(max_rows=2))
     with pytest.raises(FitError, match="more than one selector"):
-        preparation.prepare(xs + xs, ys, Prep())
+        preparation.prepare(xs + xs, ys, FitPrep())
     with pytest.raises(FitError, match="one column"):
         preparation.prepare(
-            xs, ys + [selected(frame[["permeate"]].rename(columns=str.upper))], Prep()
+            xs,
+            ys + [selected(frame[["permeate"]].rename(columns=str.upper))],
+            FitPrep(),
         )
     with pytest.raises(FitError, match="No rows are left"):
         empty = frame.iloc[:0]
         preparation.prepare(
             [selected(empty[["permeate"]])],
             [selected(empty[["power_electrical"]])],
-            Prep(),
+            FitPrep(),
         )
 
 
@@ -595,7 +599,7 @@ def test_variants_share_the_data_and_render_tags(orch):
                 {
                     "name": "early",
                     "regressor": "multilinear",
-                    "window": {"end": START + timedelta(hours=23)},
+                    "prep": {"end": (START + timedelta(hours=23)).isoformat()},
                 },
             ],
         )
