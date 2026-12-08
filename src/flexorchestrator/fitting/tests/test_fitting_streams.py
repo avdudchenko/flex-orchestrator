@@ -26,21 +26,20 @@ def historian(acquirium_local):
     """Two streams in a fresh datasource: feed flow (m3/h) and biogas (m3/day)."""
     key = uuid.uuid4().hex[:8]
     source = f"historian_{key}"
-    acquirium_local.register_datasource(source)
     acquirium_local.register_streams(
         [
             {
-                "point_uri": f"urn:test:{key}:feed",
+                "property_uri": f"urn:test:{key}:feed",
                 "source_id": source,
-                "ref_name": f"FT_{key}_feed",
+                "stream_name": f"FT_{key}_feed",
                 "label": f"feed flow {key}",
                 "unit": "M3-PER-HR",
                 "value_kind": "numeric",
             },
             {
-                "point_uri": f"urn:test:{key}:biogas",
+                "property_uri": f"urn:test:{key}:biogas",
                 "source_id": source,
-                "ref_name": f"FT_{key}_biogas",
+                "stream_name": f"FT_{key}_biogas",
                 "label": f"biogas volume {key}",
                 "unit": "M3-PER-DAY",
                 "value_kind": "numeric",
@@ -88,8 +87,8 @@ def test_fit_from_general_store_streams(aq_orch, historian):
     assert record.coefficients["flow_in"] == pytest.approx(0.5)
     assert record.n_samples == 24
     spec = aq_orch.surrogate_spec("biogas").spec
-    assert spec["data"]["input_variables"] == {"flow_in": "meter**3/hour"}
-    assert spec["data"]["output_variables"] == {"biogas_volume": "m^3/hr"}
+    assert spec["config"]["input_variables"] == {"flow_in": "meter^3/hour"}
+    assert spec["config"]["output_variables"] == {"biogas_volume": "m^3/hr"}
     [fit] = store.read_all(aq_orch)
     resolved = fit["training_data"]["resolved"]
     assert resolved["X"][0]["refs"] == {"flow_in": refs["feed"]}
@@ -160,9 +159,9 @@ def test_stream_info_names_unlabelled_and_misses_unknown_streams(
     acquirium_local.register_streams(
         [
             {
-                "point_uri": f"urn:test:{key}:bare",
+                "property_uri": f"urn:test:{key}:bare",
                 "source_id": source,
-                "ref_name": f"FT_{key}_bare",
+                "stream_name": f"FT_{key}_bare",
                 "value_kind": "numeric",
             }
         ]

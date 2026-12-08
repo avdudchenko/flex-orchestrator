@@ -41,12 +41,11 @@ DATA = {f"key_{k}": [(t, random.random()) for t in STAMPS] for k in range(KEYS)}
 
 
 def register(ac, source):
-    """Register ``source`` and a plain stream per key; return the seconds taken."""
+    """Register a plain stream per key of ``source``; return the seconds taken."""
     t0 = time.perf_counter()
-    ac.register_datasource(source)
     ac.register_streams(
         [
-            {"source_id": source, "ref_name": key, "value_kind": "numeric"}
+            {"source_id": source, "stream_name": key, "value_kind": "numeric"}
             for key in DATA
         ]
     )

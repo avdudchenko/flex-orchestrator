@@ -219,7 +219,7 @@ class AcquiriumBackend:
             if labels is not None and variable.label not in labels:
                 continue
             if variable.kind == "timeseries":
-                frame = _call(handle.client.timeseries_df, observation.ref_uri)
+                frame = _call(handle.client.timeseries_df, observation.stream_uri)
                 rows = [
                     (to_utc(when), value)
                     for when, value in zip(
@@ -248,7 +248,7 @@ class AcquiriumBackend:
 
         Read through Acquirium's query API, so the values are in the unit
         :meth:`stream_info` reports (Acquirium converts a stream stored in
-        another unit than its point's).
+        another unit than its property's).
 
         Args:
             ref: The stream's reference URI.
@@ -256,7 +256,7 @@ class AcquiriumBackend:
             end: Only samples at or before this datetime.
         """
         frame = _call(
-            self.acquirium.query().measurement(ref=ref).dataframe,
+            self.acquirium.query().measurement(stream=ref).dataframe,
             "narrow",
             start=None if start is None else to_utc(start),
             end=None if end is None else to_utc(end),
@@ -277,19 +277,19 @@ class AcquiriumBackend:
     def stream_info(self, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Return each stream's ``name`` (its source-local name), ``label`` and unit.
 
-        The label is its point's; the unit is a QUDT key, the one
+        The label is its property's; the unit is a QUDT key, the one
         :meth:`stream_rows` gives values in, or ``None`` if it has none. A
         stream Acquirium doesn't have gets no ``name``.
         """
         info = {ref: {"name": None, "label": None, "unit": None} for ref in refs}
         if not refs:
             return info
-        for row in self._measurements(ref=list(info)):
-            found = info.get(row["ref_uri"])
-            if found is None:  # a stream of a matched point that wasn't asked for
+        for row in self._measurements(stream=list(info)):
+            found = info.get(row["stream_uri"])
+            if found is None:  # a stream of a matched property that wasn't asked for
                 continue
-            found["name"] = found["name"] or row["ref_name"]
-            found["label"] = found["label"] or row["point_label"]
+            found["name"] = found["name"] or row["stream_name"]
+            found["label"] = found["label"] or row["property_label"]
             if row["unit"] and not found["unit"]:
                 found["unit"] = qudt_key(row["unit"])
         return info
@@ -303,11 +303,11 @@ class AcquiriumBackend:
         return str(self.acquirium.reference_uri(source_id, ref_name))
 
     def find_streams(self, text: str) -> list[dict[str, Any]]:
-        """Find the streams whose point's label matches ``text``.
+        """Find the streams whose property's label matches ``text``.
 
         A label equal to ``text`` (ignoring case) wins; failing that, every
         label containing all of its words. With no label match, ``text`` is
-        resolved to a point with Acquirium's ``resolve`` and that point's
+        resolved to a property with Acquirium's ``resolve`` and that property's
         streams are returned.
 
         Returns:
@@ -315,12 +315,12 @@ class AcquiriumBackend:
         """
         rows = [
             {
-                "point": row["point_uri"],
-                "label": row["point_label"],
-                "ref": row["ref_uri"],
+                "point": row["property_uri"],
+                "label": row["property_label"],
+                "ref": row["stream_uri"],
             }
             for row in self._measurements()
-            if row["point_label"]
+            if row["property_label"]
         ]
         wanted = text.strip().lower()
         exact = [r for r in rows if r["label"].strip().lower() == wanted]
@@ -332,19 +332,20 @@ class AcquiriumBackend:
             concept = _call(self.acquirium.client.resolve, text)
             if concept is not None:
                 matched = [
-                    {"point": concept, "label": text, "ref": row["ref_uri"]}
+                    {"point": concept, "label": text, "ref": row["stream_uri"]}
                     for row in self._measurements(uri=concept)
                 ]
         return sorted(matched, key=lambda r: (r["label"], r["ref"]))
 
     def _measurements(self, **match: Any) -> list[dict[str, Any]]:
-        """Acquirium's measurement points matching ``match``, one row per stream.
+        """Acquirium's measurement properties matching ``match``, one row per stream.
 
-        Each row has ``ref_uri``, ``ref_name``, ``point_uri``, ``point_label``
-        and ``unit`` (a URI). Reading this doesn't fetch stream statistics.
+        Each row has ``stream_uri``, ``stream_name``, ``property_uri``,
+        ``property_label`` and ``unit`` (a URI). Reading this doesn't fetch
+        stream statistics.
         """
         data = _call(self.acquirium.query().measurement(**match).data)
-        return _call(data.metadata, include_ref_uris=True).to_dicts()
+        return _call(data.metadata, include_stream_uris=True).to_dicts()
 
     def _study(self, name: str) -> Any:
         if name not in self._studies:

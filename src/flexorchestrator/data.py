@@ -105,7 +105,9 @@ def store(
 
     Raises:
         StorageError: If the table is empty, ``units`` names a column the table
-            doesn't have, or a column is already declared with other units.
+            doesn't have, or a column is already declared with other units: a
+            dataset name keeps its columns' units for the life of the study,
+            even after the dataset is replaced.
     """
     if not timestamps or not columns:
         raise StorageError(f"Dataset {name!r} has no rows or no columns.")
@@ -121,9 +123,11 @@ def store(
                 "it with its unit text only.",
                 stacklevel=3,
             )
+        label = column_label(name, column)
+        _check_unit(backend.variable(study, label), name, column, key, units)
         backend.declare(
             study,
-            column_label(name, column),
+            label,
             role="input",
             kind="timeseries",
             unit=key,
@@ -150,6 +154,27 @@ def store(
                 run_id, column_label(name, column), to_rows(timestamps, values)
             )
     return StoredData(name, run_id, list(columns), len(timestamps), keys)
+
+
+def _check_unit(
+    declared: Any,
+    name: str,
+    column: str,
+    key: str | None,
+    units: Mapping[str, str | None],
+) -> None:
+    """Refuse a column whose earlier declaration has another unit."""
+    if declared is None:
+        return
+    before = declared.metadata.get("unit_text")
+    if (declared.unit, before) == (key, units.get(column)):
+        return
+    raise StorageError(
+        f"Column {column!r} of dataset {name!r} was stored in this study with "
+        f"unit {before!r}, not {units.get(column)!r}. A dataset name keeps its "
+        "columns' units for the life of the study, even after the dataset is "
+        "replaced. Store the data under another name, or delete the study."
+    )
 
 
 def read(

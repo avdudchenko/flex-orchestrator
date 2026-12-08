@@ -33,13 +33,13 @@ dependencies:
   - marimo
   - altair
   - pip:
-      # flex-pse 0.3.1 (flowsheet spec schema 0.1.1; storage `cyclic` options). The tag's
-      # dist-info still says 0.1.0, so moving the pin needs `pip install --force-reinstall`.
-      - "flex-pse[parameterize,solvers,testing] @ git+https://github.com/flex-pse/flex-pse.git@0.3.1"
+      # flex-pse 0.4.0 (upstream tag 164b73c; idaes-pse 2.13). The dist-info still says
+      # 0.1.0, so moving the pin needs `pip install --force-reinstall`.
+      - "flex-pse[parameterize,solvers,testing] @ git+https://github.com/flex-pse/flex-pse.git@164b73ce5e0d51e260ed7a2818208df5a4353bae"
       # Ray 2.60.0 crashes in ray.shutdown() on Windows; drop this once a newer one doesn't.
       - "ray<2.60"
-      # Acquirium main (b7f6fc8, v0.4.0a9); keep in step with environment.yml
-      - "acquirium @ git+https://github.com/DataDrivenCPS/acquirium.git@b7f6fc8a764345dd172e9217cc25f255255493ad"
+      # Acquirium main (cbf6020, v0.4.1); keep in step with environment.yml
+      - "acquirium @ git+https://github.com/DataDrivenCPS/acquirium.git@cbf6020b1ce423f9ffad55de9e9d9947e519812a"
       # orchestrator server stack (FastAPI/uvicorn already come with acquirium)
       - httpx
       # parallel execution uses ray, which already comes with acquirium

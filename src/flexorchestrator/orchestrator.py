@@ -610,20 +610,31 @@ class Orchestrator:
     def delete(self, kind: str, tag: str) -> int:
         """Delete a stored item, for good: every run with this kind and tag.
 
+        A dataset can't be deleted: its columns are declared in the study, with
+        their units, and the declarations outlive its runs (Acquirium can't
+        remove one). Delete the whole study with :meth:`delete_study`.
+
         Args:
-            kind: ``"result"``, ``"data"``, ``"model_spec"``,
-                ``"surrogate_spec"`` or ``"fit"``.
-            tag: The item's tag (a result, spec or fit tag, or a dataset name).
+            kind: ``"result"``, ``"model_spec"``, ``"surrogate_spec"`` or
+                ``"fit"``.
+            tag: The item's tag.
 
         Returns:
             How many runs were deleted (failed attempts included).
 
         Raises:
-            StorageError: If deletion is turned off, or the item's run is
-                still running.
+            StorageError: If ``kind`` is ``"data"``, deletion is turned off, or
+                the item's run is still running.
             TagNotFoundError: If nothing has this kind and tag.
             ValueError: If ``kind`` isn't one of the kinds above.
         """
+        if kind == DATA_KIND:
+            raise StorageError(
+                f"Can't delete dataset {tag!r}: a dataset's columns stay declared "
+                "in the study, with their units, after its runs are gone. Delete "
+                f"the whole study with delete_study({self.study!r}), or store the "
+                "new data under another name."
+            )
         self._check_delete(f"delete {kind} {tag!r}")
         ledger = self._ledger(self.study, _ledger_of(kind))
         with self._lock(self.study):

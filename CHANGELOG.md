@@ -99,6 +99,27 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
+- `delete("data", name)` raises: a dataset can't be deleted, because its
+  columns stay declared in the study, with their units, after its runs are
+  gone (Acquirium can't remove one declaration). Delete the whole study with
+  `delete_study`, or store the data under another name. Storing a dataset
+  name again (`replace=True`) with a column in another unit is refused with
+  a message saying so, in place of the backend's "declared differently".
+- Acquirium is pinned to main at cbf6020 (v0.4.1; DuckDB 2.0). The
+  Acquirium backend reads its renamed columns (`stream_uri`, `stream_name`,
+  `property_uri`, `property_label`) and no longer calls the removed
+  `register_datasource()`. The fit selectors' `ref_uris` and
+  `streams[].ref_name` keep their names.
+- flex-pse is pinned to 0.4.0 (idaes-pse 2.13). Flowsheet specs are schema
+  `0.2.0` (`flex-pse.flowsheet/0.2.0`); flex-pse migrates older ones on load.
+  A surrogate spec's `data` is split into `config` (variables, a multilinear
+  fit's `terms`) and `parameters` (`{name: {"value", "fixed"}}`), so a stored
+  surrogate spec is recognised by its `surrogate_type` alone, and holdout
+  metrics read its `parameters`. A `constant_intensity` surrogate's input must
+  be the variable its unit's energy intensity relates (a pump's `flow_out`).
+  A battery's starting charge is now `charge_init` (was `charge_start`).
+  The units a fit's spec records are written with `^` exponents
+  (`meter^3/hour`), since flex-pse can't parse pint's `**`.
 - A design study no longer refuses `model_inputs`.
 - The import package is renamed `flexorchestrator`, matching flex-pse's
   `flexcore`, `flexdesign` and the rest: `from flexorchestrator import
