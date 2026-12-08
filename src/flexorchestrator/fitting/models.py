@@ -7,19 +7,14 @@ section and a host app's HTTP API, so every field is plain JSON.
 from datetime import datetime
 from typing import Any, Literal
 
+from flexsignal.core.meta import DEFAULT_TIMESTAMP, TimestampMark
+from flexsignal.handoff import FitPrep
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from flexorchestrator.errors import FitError
 
 SOURCES = ("dataset", "result", "ref_uris", "streams", "resolve", "sparql")
 """tuple[str, ...]: The keys that pick a selector's source; each has exactly one."""
-
-TimestampMark = Literal["end", "start"]
-"""What a sample's timestamp marks: the end or the start of the period it
-describes, as flex-signal's ``TimestampMark`` names it."""
-
-DEFAULT_TIMESTAMP: TimestampMark = "end"
-"""The mark of a selector that sets none and isn't a ``result``."""
 
 
 class _Strict(BaseModel):
@@ -68,8 +63,8 @@ class Selector(_Strict):
       references.
 
     Attributes:
-        start: Only rows at or after this time.
-        end: Only rows at or before this time.
+        start: Only samples stamped at or after this time.
+        end: Only samples stamped at or before this time.
         units: Units to convert to: one for every column, or ``{column: unit}``
             (after ``rename``). A Pyomo unit (``"m^3/hr"``) or a QUDT key
             (``"M3-PER-HR"``).
@@ -134,52 +129,6 @@ class Selector(_Strict):
 Selectors = Selector | list[Selector]
 
 
-class Resample(_Strict):
-    """Resample to a regular index.
-
-    Attributes:
-        freq: A pandas offset alias, e.g. ``"1h"``.
-        agg: How values in one bin combine.
-    """
-
-    freq: str
-    agg: Literal["mean", "sum", "min", "max", "median", "first", "last"] = "mean"
-
-
-class Prep(_Strict):
-    """How the selected data is prepared before fitting.
-
-    Attributes:
-        align: ``inner`` keeps the timestamps every column has; ``outer`` keeps
-            any column's, leaving gaps.
-        resample: Resample to a regular index first, by period start.
-        gaps: What to do with missing values: ``error`` (the default),
-            ``drop`` the rows, ``interpolate`` (in time, up to ``limit``
-            missing values in a row), or keep the ``longest_segment`` with
-            none.
-        limit: The longest run of missing values ``interpolate`` fills.
-        max_rows: Refuse more rows than this (a guard against running out of
-            memory).
-        timestamp: What every selector's timestamps mark, overriding each
-            selector's own ``timestamp``; as flex-signal's
-            ``FitPrep.timestamp``.
-
-    Before the selectors are joined, each one's rows are labelled by the start
-    of the period they describe, as flex-pse labels a step: ``end`` data moves
-    back by its spacing, or with ``resample`` each bin takes the samples
-    stamped in ``(t, t + freq]`` (``end``) or ``[t, t + freq)`` (``start``),
-    labelled ``t``. The selector's ``start`` and ``end`` (and the fit's
-    ``window``) then keep the periods starting in ``[start, end)``.
-    """
-
-    align: Literal["inner", "outer"] = "inner"
-    resample: Resample | None = None
-    gaps: Literal["error", "drop", "interpolate", "longest_segment"] = "error"
-    limit: int | None = Field(default=None, ge=1)
-    max_rows: int = Field(default=1_000_000, ge=1)
-    timestamp: TimestampMark | None = None
-
-
 class Validation(_Strict):
     """Hold out the end of the data to check the fit on.
 
@@ -198,6 +147,8 @@ class Variant(_Strict):
         name: Rendered into the tag template as ``{name}``.
 
     The other fields are those of :class:`FitParams`; ``None`` keeps the base's.
+    ``prep`` is merged into the base's field by field: ``{"start": ...}`` keeps
+    the base's ``gaps``, ``resample`` and the rest.
     """
 
     name: str
@@ -206,8 +157,7 @@ class Variant(_Strict):
     spec_options: dict[str, Any] | None = None
     X: Selectors | None = None
     y: Selectors | None = None
-    window: Window | None = None
-    prep: Prep | None = None
+    prep: FitPrep | None = None
     validation: Validation | None = None
 
 
@@ -224,8 +174,12 @@ class FitParams(_Strict):
         spec_options: Passed to its ``to_surrogate_spec``.
         X: The inputs: one selector or a list, merged column-wise.
         y: The output: one selector (or a list) giving one column.
-        window: Only data in this window.
-        prep: How the data is prepared (see :class:`Prep`).
+        prep: How the data is prepared: flex-signal's
+            :class:`~flexsignal.handoff.FitPrep`, which
+            :func:`~flexsignal.handoff.fit_data` follows. Its ``start`` and
+            ``end`` bound the rows fitted, by their label (the start of the
+            period each describes): with end-stamped data and ``end=D``, the
+            last row is the step before ``D``, holding the sample stamped ``D``.
         validation: Hold-out metrics (see :class:`Validation`).
         variants: Several fits in one call, each overriding these fields.
         on_existing: What to do when a tag is stored: ``error``, ``skip`` it,
@@ -244,8 +198,7 @@ class FitParams(_Strict):
     spec_options: dict[str, Any] = Field(default_factory=dict)
     X: Selectors
     y: Selectors
-    window: Window | None = None
-    prep: Prep = Field(default_factory=Prep)
+    prep: FitPrep = Field(default_factory=FitPrep)
     validation: Validation | None = None
     variants: list[Variant] | None = None
     on_existing: Literal["error", "skip", "replace"] = "error"
@@ -268,8 +221,15 @@ class FitParams(_Strict):
             name = None
             if variant is not None:
                 name = variant.name
-                overrides = variant.model_dump(exclude={"name"}, exclude_none=True)
+                overrides = variant.model_dump(
+                    exclude={"name", "prep"}, exclude_none=True
+                )
                 fields.update(overrides)
+                if variant.prep is not None:
+                    fields["prep"] = {
+                        **fields["prep"],
+                        **variant.prep.model_dump(exclude_unset=True),
+                    }
             tag = _render(self.tag, name)
             if tag in tags:
                 raise FitError(
@@ -310,8 +270,7 @@ class FitPlan(_Strict):
     spec_options: dict[str, Any]
     X: Selectors
     y: Selectors
-    window: Window | None
-    prep: Prep
+    prep: FitPrep
     validation: Validation | None
     store_series: bool
 

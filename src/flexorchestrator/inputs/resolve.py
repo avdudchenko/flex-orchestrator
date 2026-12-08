@@ -2,7 +2,9 @@
 
 Runs in the main process, which holds the store; the values it returns are
 plain data a Ray worker builds with. Each entry's selector is loaded with the
-fit selectors (``fitting.selectors.load``), then:
+fit selectors (``fitting.selectors.load``) over the window flex-signal's
+:func:`~flexsignal.handoff.data_window` names, then
+:func:`flexsignal.handoff.to_grid` lines it up with the model's time steps:
 
 1. its UTC timestamps go to the entry's ``timezone`` and lose it, since the
    model's time steps are the facility's naive wall clock;
@@ -13,39 +15,26 @@ fit selectors (``fitting.selectors.load``), then:
 
 A model with several time blocks (a design study's horizons, or blocks that
 each hold one) lines each path up with the nearest time block above it, and
-sets a path under none in every one (:mod:`flexorchestrator.inputs.scopes`).
+sets a path under none in every one (:func:`flexsignal.handoff.targets`).
 Each time block's scope is read over its own dates and gets its own
 provenance record.
 """
 
 import copy
-import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 import pandas as pd
+from flexsignal import SignalError
+from flexsignal.handoff import data_window, grids_of, targets, to_grid, values_hash
 
 from flexorchestrator.errors import FitError, ModelInputError
 from flexorchestrator.fitting import selectors
 from flexorchestrator.fitting.models import Selector, Window
-from flexorchestrator.inputs.models import InputResample, ModelInput
-from flexorchestrator.inputs.scopes import grids_of, targets
-
-# Data is read this far past each end of the horizon, so a gap at either end
-# can be interpolated from the samples beyond it.
-_MARGIN = pd.Timedelta(days=1)
-_ALIGNMENT = (
-    "timezone",
-    "resample",
-    "gaps",
-    "limit",
-    "reduce",
-    "offset",
-    "data_years",
-)
+from flexorchestrator.inputs.models import ALIGNMENT, ModelInput
+from flexorchestrator.signals import reraised, signal_frame
 
 
 @dataclass
@@ -93,7 +82,8 @@ def resolve(
         ModelInputError: If an entry's data can't be read or lined up, or two
             entries of one list set the same path.
     """
-    grids = grids_of(grid)
+    with reraised(ModelInputError):
+        grids = grids_of(grid)
     base, swept_found = (
         _layer(orch, inputs, grids, cache),
         _layer(orch, swept, grids, cache),
@@ -135,7 +125,8 @@ def _entry(
     cache: dict | None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, str]]:
     """Resolve one entry: its values, a record per scope, and what it named."""
-    selector = Selector(**entry.model_dump(exclude=set(_ALIGNMENT)))
+    selector = Selector(**entry.model_dump(exclude=set(ALIGNMENT)))
+    options = entry.grid_options()
     scopes = list(grids)
     loaded: dict[str, Any] = {}
     columns = _named_columns(entry)
@@ -146,27 +137,20 @@ def _entry(
     # The columns, renamed to paths, say which scopes the entry sets.
     plan: dict[str, list[tuple[str, str]]] = {}
     for column in columns:
-        for scope, target in targets(column, scopes):
+        with reraised(ModelInputError, f"Model input {_describe(entry)}: "):
+            found_targets = targets(column, scopes)
+        for scope, target in found_targets:
             plan.setdefault(scope, []).append((column, target))
     values: dict[str, Any] = {}
     records, requested = [], {}
     for scope, columns in plan.items():
         if scope not in loaded:
             loaded[scope] = _read(orch, entry, selector, grids[scope], cache)
-        data, start, end, window = loaded[scope]
-        found, filled = {}, {}
-        for column, target in columns:
-            series = data.frame[column]
-            if entry.reduce is not None:
-                value = _reduce(series, entry, start, end)
-            else:
-                value, filled[target] = _series(series, entry, grids[scope])
-            unit = data.units.get(column)
-            if unit:
-                # Pyomo prints m**3; flex-pse's parser splits on '*', so write m^3.
-                value = {"value": value, "units": unit.replace("**", "^")}
-            found[target] = value
-            requested[target] = column
+        data = loaded[scope]
+        lined = _to_grid(entry, data, grids[scope], options, [c for c, _ in columns])
+        overrides = lined.to_overrides()
+        found = {target: overrides[column] for column, target in columns}
+        requested.update({target: column for column, target in columns})
         record = {
             "input": entry.model_dump(mode="json", exclude_defaults=True),
             "resolved": _plain(data.provenance),
@@ -174,14 +158,36 @@ def _entry(
         }
         if scope:
             record["scope"] = scope
-        record["window"] = window
+        record["window"] = lined.window
         record["timestamp"] = entry.timestamp
         record["timezone"] = entry.timezone
-        record["filled"] = filled
-        record["data_hash"] = _hash(found)
+        record["filled"] = {
+            target: lined.filled[column]
+            for column, target in columns
+            if column in lined.filled
+        }
+        record["data_hash"] = values_hash(found)
         values.update(found)
         records.append(record)
     return values, records, requested
+
+
+def _to_grid(
+    entry: ModelInput,
+    data: selectors.Selected,
+    grid: pd.DatetimeIndex | None,
+    options: Any,
+    columns: list[str],
+) -> Any:
+    """Line an entry's columns up with one time axis (flex-signal's ``to_grid``)."""
+    signal = signal_frame(data.frame, data.units, data.timestamp)
+    try:
+        return to_grid(signal, grid, options, columns=columns)
+    except SignalError as exc:
+        column = f" ({exc.field!r})" if exc.field else ""
+        raise ModelInputError(
+            f"Model input {_describe(entry)}{column}: {exc.message}"
+        ) from exc
 
 
 def _named_columns(entry: ModelInput) -> list[str] | None:
@@ -207,7 +213,7 @@ def _probe(
         except ModelInputError as exc:
             error = error or exc
             continue
-        return list(loaded[scope][0].frame.columns)
+        return list(loaded[scope].frame.columns)
     raise error
 
 
@@ -217,52 +223,19 @@ def _read(
     selector: Selector,
     grid: pd.DatetimeIndex | None,
     cache: dict | None,
-) -> tuple[Any, Any, Any, dict[str, str] | None]:
-    """Load an entry's data for one time axis, indexed by the model's time.
-
-    Returns:
-        The data, its horizon's start and end in model time (``None`` without
-        a time axis), and the window read, in the data's time.
-    """
-    if grid is None:
-        if entry.reduce is None:
-            raise ModelInputError(
-                f"Model input {_describe(entry)} gives a series, but the model has "
-                "no time axis (its time_grid hook returned None); set reduce."
-            )
-        data = _load(orch, selector, None, cache)
-        frame = data.frame.copy()
-        frame.index = frame.index.tz_convert(entry.timezone).tz_localize(None)
-        data.frame = frame
-        return data, None, None, None
-    step = _step(grid)
-    start, end = grid[0], grid[-1] + step
-    years = _years(entry, start)
-    shift = pd.Timedelta(entry.offset) if entry.offset else pd.Timedelta(0)
-    margin = pd.Timedelta(0) if entry.reduce else _MARGIN
-    if years:
-        start_in_data = start + pd.DateOffset(years=years)
-        end_in_data = end + pd.DateOffset(years=years)
-    else:
-        start_in_data, end_in_data = start, end
-    first, last = start_in_data + shift, end_in_data + shift
-    window = Window(
-        start=_utc(first - margin, entry.timezone),
-        end=_utc(last + margin, entry.timezone),
-    )
-    data = _load(orch, selector, window, cache)
-    frame = data.frame.copy()
-    local = frame.index.tz_convert(entry.timezone).tz_localize(None) - shift
-    frame.index = local - pd.DateOffset(years=years) if years else local
-    data.frame = frame
-    return data, start, end, {"start": str(first), "end": str(last)}
-
-
-def _years(entry: ModelInput, start: pd.Timestamp) -> int:
-    """How many years a horizon's data year is from its modeled year."""
-    if not entry.data_years or start.year not in entry.data_years:
-        return 0
-    return entry.data_years[start.year] - start.year
+) -> selectors.Selected:
+    """Load an entry's data for one time axis: the window ``to_grid`` reads."""
+    if grid is None and entry.reduce is None:
+        raise ModelInputError(
+            f"Model input {_describe(entry)} gives a series, but the model has "
+            "no time axis (its time_grid hook returned None); set reduce."
+        )
+    with reraised(ModelInputError, f"Model input {_describe(entry)}: "):
+        bounds = data_window(grid, entry.grid_options())
+    window = None
+    if bounds is not None:
+        window = Window(start=bounds[0].to_pydatetime(), end=bounds[1].to_pydatetime())
+    return _load(orch, selector, window, cache)
 
 
 def _load(
@@ -282,115 +255,6 @@ def _load(
     if cache is not None:
         cache[key] = copy.deepcopy(found)
     return found
-
-
-def _series(
-    series: pd.Series, entry: ModelInput, grid: pd.DatetimeIndex
-) -> tuple[list[float], int]:
-    step = _step(grid)
-    agg = (entry.resample or InputResample()).agg
-    ends = entry.timestamp == "end"
-    if agg == "sum":
-        series = _split(series, step, ends, entry)
-    # Each bin is labelled by its step's start, as flex-pse stamps a step:
-    # end-stamped samples (t, t + dt], start-stamped ones [t, t + dt).
-    bins = series.resample(
-        step, origin=grid[0], closed="right" if ends else "left", label="left"
-    )
-    binned = bins.sum(min_count=1) if agg == "sum" else getattr(bins, agg)()
-    # The bins share the grid's origin and step, so the union stays regular.
-    extended = binned.reindex(binned.index.union(grid))
-    missing = int(extended.reindex(grid).isna().sum())
-    if entry.gaps == "interpolate":
-        extended = extended.interpolate(
-            method="time", limit=entry.limit, limit_area="inside"
-        )
-    elif entry.gaps == "ffill":
-        extended = extended.ffill(limit=entry.limit)
-    elif entry.gaps == "zero":
-        extended = extended.fillna(0.0)
-    aligned = extended.reindex(grid)
-    left = aligned.index[aligned.isna()]
-    if len(left):
-        shown = ", ".join(str(t) for t in left[:3]) + (", ..." if len(left) > 3 else "")
-        raise ModelInputError(
-            f"Model input {_describe(entry)} ({series.name!r}) has no value at "
-            f"{len(left)} of the model's {len(grid)} time steps ({shown}) after "
-            f"gaps: {entry.gaps}"
-            + (f" with limit {entry.limit}" if entry.limit else "")
-            + ". Read a wider window, or fill the gaps another way."
-        )
-    return [float(v) for v in aligned], missing
-
-
-def _split(
-    series: pd.Series, step: pd.Timedelta, ends: bool, entry: ModelInput
-) -> pd.Series:
-    """Spread amounts coarser than ``step`` evenly over the steps they cover.
-
-    A sample stands for the period that ends at its stamp (``timestamp: end``)
-    or starts at it (``start``); its amount is split into one equal part per
-    step of that period, so a sum over any steps keeps the total.
-    """
-    clean = series.dropna()
-    if len(clean) < 2:
-        return series
-    spacing = pd.Series(clean.index).diff().median()
-    if spacing <= step:
-        return series
-    parts, rest = divmod(spacing, step)
-    if rest:
-        raise ModelInputError(
-            f"Model input {_describe(entry)} ({series.name!r}) sums data every "
-            f"{spacing} onto steps of {step}; its amounts can only be split over a "
-            "whole number of steps."
-        )
-    sign = -1 if ends else 1
-    pieces = [
-        pd.Series(clean.to_numpy() / parts, clean.index + sign * k * step)
-        for k in range(int(parts))
-    ]
-    return pd.concat(pieces).sort_index().rename(series.name)
-
-
-def _reduce(series: pd.Series, entry: ModelInput, start: Any, end: Any) -> float:
-    if start is not None:
-        if entry.timestamp == "end":
-            series = series[(series.index > start) & (series.index <= end)]
-        else:
-            series = series[(series.index >= start) & (series.index < end)]
-    series = series.dropna()
-    if series.empty:
-        raise ModelInputError(
-            f"Model input {_describe(entry)} ({series.name!r}) has no values over "
-            "the model's horizon to reduce."
-        )
-    if entry.reduce == "first":
-        return float(series.iloc[0])
-    if entry.reduce == "last":
-        return float(series.iloc[-1])
-    return float(getattr(series, entry.reduce)())
-
-
-def _step(grid: pd.DatetimeIndex) -> pd.Timedelta:
-    if grid.freq is not None:
-        return pd.Timedelta(grid.freq)
-    if len(grid) < 2:
-        raise ModelInputError("The model's time grid has one point and no freq.")
-    return grid[1] - grid[0]
-
-
-def _utc(local: pd.Timestamp, zone: str) -> datetime:
-    """A naive local time as UTC; a time DST skips or repeats takes the later."""
-    stamp = pd.Timestamp(local).tz_localize(
-        zone, ambiguous=False, nonexistent="shift_forward"
-    )
-    return stamp.tz_convert("UTC").to_pydatetime()
-
-
-def _hash(values: dict[str, Any]) -> str:
-    text = json.dumps(values, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
 def _plain(value: Any) -> Any:

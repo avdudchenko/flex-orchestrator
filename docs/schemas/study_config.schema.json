@@ -375,7 +375,7 @@
     },
     "FitParams": {
       "additionalProperties": false,
-      "description": "The parameters of ``fit_surrogate``.\n\nAttributes:\n    tag: The surrogate spec's tag; a template with ``{name}`` when there\n        are variants (``\"biogas_{name}\"``).\n    regressor: A flex-pse ``SurrogateType`` (``\"multilinear\"``,\n        ``\"constant_intensity\"``) or an import string of a class that\n        follows flex-pse's ``Regressor`` protocol.\n    params: The regressor's constructor arguments.\n    spec_options: Passed to its ``to_surrogate_spec``.\n    X: The inputs: one selector or a list, merged column-wise.\n    y: The output: one selector (or a list) giving one column.\n    window: Only data in this window.\n    prep: How the data is prepared (see :class:`Prep`).\n    validation: Hold-out metrics (see :class:`Validation`).\n    variants: Several fits in one call, each overriding these fields.\n    on_existing: What to do when a tag is stored: ``error``, ``skip`` it,\n        or ``replace`` it.\n    store_series: Also store ``actual`` / ``fitted`` / ``residual``\n        timeseries with the fit, for plotting.\n    max_workers: Variants fitted at once; more than 1 fits them on Ray.\n        In a study, the study's ``execution`` decides instead.\n    ray_address: The Ray cluster for ``max_workers > 1``; local Ray if\n        ``None``.",
+      "description": "The parameters of ``fit_surrogate``.\n\nAttributes:\n    tag: The surrogate spec's tag; a template with ``{name}`` when there\n        are variants (``\"biogas_{name}\"``).\n    regressor: A flex-pse ``SurrogateType`` (``\"multilinear\"``,\n        ``\"constant_intensity\"``) or an import string of a class that\n        follows flex-pse's ``Regressor`` protocol.\n    params: The regressor's constructor arguments.\n    spec_options: Passed to its ``to_surrogate_spec``.\n    X: The inputs: one selector or a list, merged column-wise.\n    y: The output: one selector (or a list) giving one column.\n    prep: How the data is prepared: flex-signal's\n        :class:`~flexsignal.handoff.FitPrep`, which\n        :func:`~flexsignal.handoff.fit_data` follows. Its ``start`` and\n        ``end`` bound the rows fitted, by their label (the start of the\n        period each describes): with end-stamped data and ``end=D``, the\n        last row is the step before ``D``, holding the sample stamped ``D``.\n    validation: Hold-out metrics (see :class:`Validation`).\n    variants: Several fits in one call, each overriding these fields.\n    on_existing: What to do when a tag is stored: ``error``, ``skip`` it,\n        or ``replace`` it.\n    store_series: Also store ``actual`` / ``fitted`` / ``residual``\n        timeseries with the fit, for plotting.\n    max_workers: Variants fitted at once; more than 1 fits them on Ray.\n        In a study, the study's ``execution`` decides instead.\n    ray_address: The Ray cluster for ``max_workers > 1``; local Ray if\n        ``None``.",
       "properties": {
         "X": {
           "anyOf": [
@@ -413,7 +413,7 @@
           "type": "object"
         },
         "prep": {
-          "$ref": "#/$defs/Prep"
+          "$ref": "#/$defs/FitPrep"
         },
         "ray_address": {
           "anyOf": [
@@ -479,17 +479,6 @@
           "default": null,
           "title": "Variants"
         },
-        "window": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Window"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
         "y": {
           "anyOf": [
             {
@@ -511,6 +500,187 @@
         "y"
       ],
       "title": "FitParams",
+      "type": "object"
+    },
+    "FitPrep": {
+      "additionalProperties": false,
+      "description": "How input and output data are prepared before a regressor is fitted.\n\nThe prepared rows are labelled by the start of the period they describe, as\nflex-pse stamps a time step, and as :func:`~flexsignal.handoff.to_grid` puts\nmodel inputs. ``timestamp`` says how the samples are stamped.",
+      "properties": {
+        "align": {
+          "default": "inner",
+          "description": "inner keeps the timestamps every column has; outer keeps any column's, leaving gaps.",
+          "enum": [
+            "inner",
+            "outer"
+          ],
+          "title": "Align",
+          "type": "string"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Keep rows labelled before this time (ISO 8601; without a zone, UTC). Rows are labelled by their period's start, so with end-stamped data the last row kept holds the sample stamped at end.",
+          "title": "End"
+        },
+        "gaps": {
+          "default": "error",
+          "description": "What to do with missing values: error, drop the rows, interpolate (in time, up to limit missing values in a row), or keep the longest_segment with none.",
+          "enum": [
+            "error",
+            "drop",
+            "interpolate",
+            "longest_segment"
+          ],
+          "title": "Gaps",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The longest run of missing values interpolate fills.",
+          "title": "Limit"
+        },
+        "max_rows": {
+          "default": 1000000,
+          "description": "Refuse more rows than this (a guard against running out of memory).",
+          "minimum": 1,
+          "title": "Max Rows",
+          "type": "integer"
+        },
+        "rename": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Column -> the name the regressor or model expects, e.g. {'feed': 'flow_in_feed'}; applied last, units included.",
+          "title": "Rename",
+          "type": "object"
+        },
+        "resample": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FitResample"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Resample to a regular index first."
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Keep rows labelled from this time on (ISO 8601; without a zone it means UTC). Rows are labelled by their period's start.",
+          "title": "Start"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "enum": [
+                "end",
+                "start"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a sample's timestamp marks: the end or the start of the period its value describes. flex-pse stamps a step by its start, so end-stamped samples are labelled one sample spacing earlier (or, with resample, the row labelled t takes the samples stamped in (t, t + freq]), and start-stamped samples keep their stamps (resample takes [t, t + freq)). Default: each stream's StreamMeta.timestamp, else end.",
+          "title": "Timestamp"
+        },
+        "timezone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Give the result on this zone's wall clock, without a zone (naive), as to_grid and flex-pse models use it; e.g. America/Los_Angeles or UTC. Default: keep the UTC index.",
+          "title": "Timezone"
+        }
+      },
+      "title": "FitPrep",
+      "type": "object"
+    },
+    "FitResample": {
+      "additionalProperties": false,
+      "description": "Resample fit data to a regular index.",
+      "properties": {
+        "agg": {
+          "default": "mean",
+          "description": "How the values in one bin combine.",
+          "enum": [
+            "mean",
+            "sum",
+            "min",
+            "max",
+            "median",
+            "first",
+            "last"
+          ],
+          "title": "Agg",
+          "type": "string"
+        },
+        "freq": {
+          "description": "A pandas offset alias, e.g. 1h.",
+          "title": "Freq",
+          "type": "string"
+        }
+      },
+      "required": [
+        "freq"
+      ],
+      "title": "FitResample",
+      "type": "object"
+    },
+    "GridResample": {
+      "additionalProperties": false,
+      "description": "How the samples in one model time step combine.\n\nWhich samples a step takes is set by ``timestamp`` in :class:`GridOptions`. With\n``agg=\"sum\"`` and data coarser than the steps (hourly kWh on 15-minute\nsteps), each sample's amount is split evenly over the steps its period\ncovers. That needs the data's spacing to be a whole number of steps.",
+      "properties": {
+        "agg": {
+          "default": "mean",
+          "description": "How the samples in one step combine.",
+          "enum": [
+            "mean",
+            "sum",
+            "min",
+            "max",
+            "median",
+            "first",
+            "last"
+          ],
+          "title": "Agg",
+          "type": "string"
+        }
+      },
+      "title": "GridResample",
       "type": "object"
     },
     "HooksConfig": {
@@ -605,28 +775,6 @@
       "title": "HooksConfig",
       "type": "object"
     },
-    "InputResample": {
-      "additionalProperties": false,
-      "description": "How the samples in one time step combine.\n\nWhich samples a step takes is set by the entry's ``timestamp`` (see\n:class:`~flexorchestrator.fitting.models.Selector`). With\n``agg: sum`` and data coarser than the steps (hourly kWh on 15-minute\nsteps), each sample's amount is split evenly over the steps its period\ncovers. That needs the data's spacing to be a whole number of steps.\n\nAttributes:\n    agg: How the samples in one step combine.",
-      "properties": {
-        "agg": {
-          "default": "mean",
-          "enum": [
-            "mean",
-            "sum",
-            "min",
-            "max",
-            "median",
-            "first",
-            "last"
-          ],
-          "title": "Agg",
-          "type": "string"
-        }
-      },
-      "title": "InputResample",
-      "type": "object"
-    },
     "InputSet": {
       "additionalProperties": false,
       "description": "One value of a ``model_inputs`` sweep: a labelled set of entries.\n\nAttributes:\n    label: What ``output_name`` renders the set as.\n    inputs: The entries a task with this value uses.",
@@ -653,7 +801,7 @@
     },
     "ModelInput": {
       "additionalProperties": false,
-      "description": "One ``model_inputs`` entry: a selector, then its alignment.\n\nAttributes:\n    timezone: The facility's time zone (an IANA name such as\n        ``\"America/Los_Angeles\"``). The model runs on that site's wall\n        clock, so stored UTC timestamps are converted to it before they're\n        lined up with the model's (naive) time steps. ``UTC`` by default:\n        data stored in UTC means a model in UTC.\n    resample: How the samples in one time step combine; ``mean`` by\n        default.\n    gaps: A time step with no value is filled by ``interpolate`` (in\n        time, the default), ``ffill`` (the last value carried forward) or\n        ``zero``; ``error`` refuses any gap.\n    limit: The longest run of missing steps ``interpolate`` or ``ffill``\n        fills; a longer one fails.\n    reduce: Set the variable to one number instead of a series: this\n        statistic of the data over the model's horizon.\n    offset: Read the data this far from the model's horizon, as a pandas\n        offset (``\"-365D\"``: last year's data for this horizon).\n    data_years: ``{modeled year: data year}``: a horizon in a modeled year\n        reads the same calendar dates in the data year, before ``offset``.\n        A design study's 2035 horizons can read 2025's data with\n        ``{2035: 2025}``. A year not listed reads its own dates. A modeled\n        29 February reads 28 February when the data year has none.",
+      "description": "One ``model_inputs`` entry: a selector, then its alignment.\n\nThe alignment fields are :class:`flexsignal.handoff.GridOptions`', and\n:func:`flexsignal.handoff.to_grid` does the alignment. The selector's\n``timestamp`` says which samples a step takes.\n\nAttributes:\n    timezone: The facility's time zone (an IANA name such as\n        ``\"America/Los_Angeles\"``). The model runs on that site's wall\n        clock, so stored UTC timestamps are converted to it before they're\n        lined up with the model's (naive) time steps. ``UTC`` by default:\n        data stored in UTC means a model in UTC.\n    resample: How the samples in one time step combine; ``mean`` by\n        default. With ``agg: sum`` and data coarser than the steps (hourly\n        kWh on 15-minute steps), each sample's amount is split evenly over\n        the steps its period covers.\n    gaps: A time step with no value is filled by ``interpolate`` (in\n        time, the default), ``ffill`` (the last value carried forward) or\n        ``zero``; ``error`` refuses any gap.\n    limit: The longest run of missing steps ``interpolate`` or ``ffill``\n        fills; a longer one fails.\n    reduce: Set the variable to one number instead of a series: this\n        statistic of the data over the model's horizon.\n    offset: Read the data this far from the model's horizon, as a pandas\n        offset (``\"-365D\"``: last year's data for this horizon).\n    data_years: ``{modeled year: data year}``: a horizon in a modeled year\n        reads the same calendar dates in the data year, before ``offset``.\n        A design study's 2035 horizons can read 2025's data with\n        ``{2035: 2025}``. A year not listed reads its own dates. A modeled\n        29 February reads 28 February when the data year has none.",
       "properties": {
         "columns": {
           "anyOf": [
@@ -683,6 +831,7 @@
             }
           ],
           "default": null,
+          "description": "{modeled year: data year}: a horizon in a modeled year reads the same calendar dates in the data year, before offset.",
           "title": "Data Years"
         },
         "dataset": {
@@ -712,6 +861,7 @@
         },
         "gaps": {
           "default": "interpolate",
+          "description": "A time step with no value is filled by interpolate (in time, inside the data only), ffill (the last value carried forward) or zero; error refuses any gap.",
           "enum": [
             "interpolate",
             "ffill",
@@ -747,6 +897,7 @@
             }
           ],
           "default": null,
+          "description": "The longest run of missing steps interpolate or ffill fills.",
           "title": "Limit"
         },
         "offset": {
@@ -759,6 +910,7 @@
             }
           ],
           "default": null,
+          "description": "Read the data this far from the model's horizon, as a pandas offset (-365D: last year's data for this horizon).",
           "title": "Offset"
         },
         "reduce": {
@@ -779,6 +931,7 @@
             }
           ],
           "default": null,
+          "description": "Give one number instead of a series: this statistic of the data over the model's horizon.",
           "title": "Reduce"
         },
         "ref_uris": {
@@ -806,13 +959,14 @@
         "resample": {
           "anyOf": [
             {
-              "$ref": "#/$defs/InputResample"
+              "$ref": "#/$defs/GridResample"
             },
             {
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "How the samples in one time step combine (default: mean)."
         },
         "resolve": {
           "anyOf": [
@@ -908,6 +1062,7 @@
         },
         "timezone": {
           "default": "UTC",
+          "description": "The facility's time zone, e.g. America/Los_Angeles. The model runs on that site's wall clock, so UTC data is converted to it before it is lined up with the model's (naive) time steps.",
           "title": "Timezone",
           "type": "string"
         },
@@ -1041,80 +1196,6 @@
       "title": "PlanningYear",
       "type": "object"
     },
-    "Prep": {
-      "additionalProperties": false,
-      "description": "How the selected data is prepared before fitting.\n\nAttributes:\n    align: ``inner`` keeps the timestamps every column has; ``outer`` keeps\n        any column's, leaving gaps.\n    resample: Resample to a regular index first, by period start.\n    gaps: What to do with missing values: ``error`` (the default),\n        ``drop`` the rows, ``interpolate`` (in time, up to ``limit``\n        missing values in a row), or keep the ``longest_segment`` with\n        none.\n    limit: The longest run of missing values ``interpolate`` fills.\n    max_rows: Refuse more rows than this (a guard against running out of\n        memory).\n    timestamp: What every selector's timestamps mark, overriding each\n        selector's own ``timestamp``; as flex-signal's\n        ``FitPrep.timestamp``.\n\nBefore the selectors are joined, each one's rows are labelled by the start\nof the period they describe, as flex-pse labels a step: ``end`` data moves\nback by its spacing, or with ``resample`` each bin takes the samples\nstamped in ``(t, t + freq]`` (``end``) or ``[t, t + freq)`` (``start``),\nlabelled ``t``. The selector's ``start`` and ``end`` (and the fit's\n``window``) then keep the periods starting in ``[start, end)``.",
-      "properties": {
-        "align": {
-          "default": "inner",
-          "enum": [
-            "inner",
-            "outer"
-          ],
-          "title": "Align",
-          "type": "string"
-        },
-        "gaps": {
-          "default": "error",
-          "enum": [
-            "error",
-            "drop",
-            "interpolate",
-            "longest_segment"
-          ],
-          "title": "Gaps",
-          "type": "string"
-        },
-        "limit": {
-          "anyOf": [
-            {
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Limit"
-        },
-        "max_rows": {
-          "default": 1000000,
-          "minimum": 1,
-          "title": "Max Rows",
-          "type": "integer"
-        },
-        "resample": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Resample"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "timestamp": {
-          "anyOf": [
-            {
-              "enum": [
-                "end",
-                "start"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Timestamp"
-        }
-      },
-      "title": "Prep",
-      "type": "object"
-    },
     "RepresentativeMonth": {
       "additionalProperties": false,
       "description": "One calendar month modeled in every planning year.\n\nAttributes:\n    month: The calendar month, 1 to 12.\n    weight: The months of the year it stands in for; weights sum to 12.\n    days: Model only the first N days and scale the bill up to the full\n        month; the whole month if omitted.",
@@ -1147,35 +1228,6 @@
       "title": "RepresentativeMonth",
       "type": "object"
     },
-    "Resample": {
-      "additionalProperties": false,
-      "description": "Resample to a regular index.\n\nAttributes:\n    freq: A pandas offset alias, e.g. ``\"1h\"``.\n    agg: How values in one bin combine.",
-      "properties": {
-        "agg": {
-          "default": "mean",
-          "enum": [
-            "mean",
-            "sum",
-            "min",
-            "max",
-            "median",
-            "first",
-            "last"
-          ],
-          "title": "Agg",
-          "type": "string"
-        },
-        "freq": {
-          "title": "Freq",
-          "type": "string"
-        }
-      },
-      "required": [
-        "freq"
-      ],
-      "title": "Resample",
-      "type": "object"
-    },
     "Resources": {
       "additionalProperties": false,
       "description": "What each Ray task reserves.\n\nAttributes:\n    num_cpus: CPUs per task; Ray runs as many at once as the cluster\n        fits, up to ``max_workers``.\n    memory: Bytes of memory per task, or ``None`` to reserve none.",
@@ -1205,7 +1257,7 @@
     },
     "Selector": {
       "additionalProperties": false,
-      "description": "Where one or more columns of fit data come from.\n\nExactly one source key is set:\n\n- ``dataset`` (with optional ``study`` and ``columns``): a dataset of this\n  study, or of another study in the same store;\n- ``result`` (with ``keys``): exported values of a stored result;\n- ``ref_uris``: streams of the general store, by reference URI;\n- ``streams``: streams of the general store, by ``source_id`` and\n  ``ref_name``;\n- ``resolve``: the one general-store stream whose label matches this text;\n- ``sparql``: a read-only SPARQL ``SELECT`` whose first column is stream\n  references.\n\nAttributes:\n    start: Only rows at or after this time.\n    end: Only rows at or before this time.\n    units: Units to convert to: one for every column, or ``{column: unit}``\n        (after ``rename``). A Pyomo unit (``\"m^3/hr\"``) or a QUDT key\n        (``\"M3-PER-HR\"``).\n    rename: ``{column: new name}``, or ``{\"*\": name}`` for a selector with\n        one column. The surrogate's variable names are the column names,\n        so they must be the unit's variable names.\n    timestamp: What a sample's timestamp marks: the ``end`` or the\n        ``start`` of the period its value describes. flex-pse stamps a\n        step by its start (the step stamped 17:00 runs 17:00 to 18:00),\n        so ``end`` data is moved one period earlier to line up with it:\n        a model input's step ``t`` takes the samples stamped in\n        ``(t, t + dt]``, and a fit labels each row by its period's start.\n        ``end`` fits measured data: an instantaneous reading, or an\n        average over the period just ended (meters, SCADA, historians,\n        hour-ending prices). ``start`` fits data stamped like flex-pse:\n        Green Button interval data, or a stored flex-pse result (each\n        value returns to its own step, rates and states alike). Unset,\n        it's ``start`` for a ``result`` selector and ``end`` for any\n        other. flex-signal's ``StreamMeta.timestamp`` is the same.",
+      "description": "Where one or more columns of fit data come from.\n\nExactly one source key is set:\n\n- ``dataset`` (with optional ``study`` and ``columns``): a dataset of this\n  study, or of another study in the same store;\n- ``result`` (with ``keys``): exported values of a stored result;\n- ``ref_uris``: streams of the general store, by reference URI;\n- ``streams``: streams of the general store, by ``source_id`` and\n  ``ref_name``;\n- ``resolve``: the one general-store stream whose label matches this text;\n- ``sparql``: a read-only SPARQL ``SELECT`` whose first column is stream\n  references.\n\nAttributes:\n    start: Only samples stamped at or after this time.\n    end: Only samples stamped at or before this time.\n    units: Units to convert to: one for every column, or ``{column: unit}``\n        (after ``rename``). A Pyomo unit (``\"m^3/hr\"``) or a QUDT key\n        (``\"M3-PER-HR\"``).\n    rename: ``{column: new name}``, or ``{\"*\": name}`` for a selector with\n        one column. The surrogate's variable names are the column names,\n        so they must be the unit's variable names.\n    timestamp: What a sample's timestamp marks: the ``end`` or the\n        ``start`` of the period its value describes. flex-pse stamps a\n        step by its start (the step stamped 17:00 runs 17:00 to 18:00),\n        so ``end`` data is moved one period earlier to line up with it:\n        a model input's step ``t`` takes the samples stamped in\n        ``(t, t + dt]``, and a fit labels each row by its period's start.\n        ``end`` fits measured data: an instantaneous reading, or an\n        average over the period just ended (meters, SCADA, historians,\n        hour-ending prices). ``start`` fits data stamped like flex-pse:\n        Green Button interval data, or a stored flex-pse result (each\n        value returns to its own step, rates and states alike). Unset,\n        it's ``start`` for a ``result`` selector and ``end`` for any\n        other. flex-signal's ``StreamMeta.timestamp`` is the same.",
       "properties": {
         "columns": {
           "anyOf": [
@@ -1566,7 +1618,7 @@
     },
     "Variant": {
       "additionalProperties": false,
-      "description": "One fit of a :class:`FitParams` with ``variants``; set fields override the base.\n\nAttributes:\n    name: Rendered into the tag template as ``{name}``.\n\nThe other fields are those of :class:`FitParams`; ``None`` keeps the base's.",
+      "description": "One fit of a :class:`FitParams` with ``variants``; set fields override the base.\n\nAttributes:\n    name: Rendered into the tag template as ``{name}``.\n\nThe other fields are those of :class:`FitParams`; ``None`` keeps the base's.\n``prep`` is merged into the base's field by field: ``{\"start\": ...}`` keeps\nthe base's ``gaps``, ``resample`` and the rest.",
       "properties": {
         "X": {
           "anyOf": [
@@ -1606,7 +1658,7 @@
         "prep": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Prep"
+              "$ref": "#/$defs/FitPrep"
             },
             {
               "type": "null"
@@ -1650,17 +1702,6 @@
           ],
           "default": null
         },
-        "window": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Window"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
         "y": {
           "anyOf": [
             {
@@ -1684,40 +1725,6 @@
         "name"
       ],
       "title": "Variant",
-      "type": "object"
-    },
-    "Window": {
-      "additionalProperties": false,
-      "description": "A time window; either end may be open.\n\nAttributes:\n    start: Rows at or after this time (naive means UTC).\n    end: Rows at or before this time.",
-      "properties": {
-        "end": {
-          "anyOf": [
-            {
-              "format": "date-time",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "End"
-        },
-        "start": {
-          "anyOf": [
-            {
-              "format": "date-time",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Start"
-        }
-      },
-      "title": "Window",
       "type": "object"
     }
   },

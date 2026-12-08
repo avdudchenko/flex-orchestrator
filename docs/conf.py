@@ -51,8 +51,8 @@ nitpick_ignore_regex = [
     # "ge=1"-style fragments of the constructor signature.
     ("py:class", r"annotated_types\..*"),
     ("py:class", r"\w+=.*"),
-    # flex-pse publishes no intersphinx inventory yet.
-    ("py:.*", r"flex(core|ops|design|parameterize)(\..*)?"),
+    # flex-pse and flex-signal publish no intersphinx inventory yet.
+    ("py:.*", r"flex(core|ops|design|parameterize|signal)(\..*)?"),
     # polars type hints resolve to internal paths not in its inventory.
     ("py:class", r"polars\..*"),
 ]

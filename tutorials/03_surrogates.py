@@ -650,7 +650,8 @@ def _(mo):
 
     - **Studies and sweeps** (tutorial 4) combines a surrogate sweep with
       other sweeps, and plans them with a dry run.
-    - A fit's `variants`, `window`, `prep` and `validation` are in the docs'
+    - A fit's `variants`, `prep` (flex-signal's `FitPrep`, with the window
+      fitted) and `validation` are in the docs'
       reference for `FitParams`.
     """)
     return

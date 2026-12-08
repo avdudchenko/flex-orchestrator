@@ -20,6 +20,7 @@ examples/ro_study/export/
 examples/ro_study/on_disk/
 examples/design_study/on_disk/
 examples/design_study/on_disk_scenarios/
+examples/demand_forecast/on_disk/
 
 # Internal design plan, kept locally only
 PLAN.md

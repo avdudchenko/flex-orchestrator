@@ -78,8 +78,13 @@ def operating_data(noise: float = 0.02, seed: int = 0) -> pd.DataFrame:
     return pd.DataFrame({"permeate": permeate, "power_electrical": power}, time)
 
 
-def ro_model(tank_volume: float = 1500.0):
-    """The RO plant, built in Python with flex-pse, for 8 to 10 July 2025."""
+def ro_model(tank_volume: float = 1500.0, delivery: float | None = 90.0):
+    """The RO plant, built in Python with flex-pse, for 8 to 10 July 2025.
+
+    ``delivery`` is the product flow it must deliver every hour, in m^3/hr. With
+    ``None`` the product takes anything up to 200 m^3/hr, for a delivery set per
+    hour from data (``plant.product.delivery``), as tutorial 6 does.
+    """
     import flexops as fo
     import pyomo.environ as pyo
     from pyomo.environ import units as u
@@ -106,8 +111,9 @@ def ro_model(tank_volume: float = 1500.0):
         initial_volume=tank_volume / 2 * u.m**3,
         cyclic=True,  # ends the horizon at least as full as it starts
     )
+    low, high = (0.0, 200.0) if delivery is None else (delivery, delivery)
     m.plant.product = fo.Product(
-        property_package=m.properties, min_demand=90 * flow, max_demand=90 * flow
+        property_package=m.properties, min_demand=low * flow, max_demand=high * flow
     )
     m.plant.brine = fo.Product(property_package=m.properties)
     m.plant.feed_to_ro = Arc(source=m.plant.feed.outlet_a, destination=m.plant.ro.inlet)
@@ -124,11 +130,11 @@ def ro_model(tank_volume: float = 1500.0):
     return m
 
 
-def ro_spec(tank_volume: float = 1500.0) -> dict:
+def ro_spec(tank_volume: float = 1500.0, delivery: float | None = 90.0) -> dict:
     """The RO plant's flowsheet spec, emitted by flex-pse from :func:`ro_model`."""
     import flexops as fo
 
-    return fo.emit_model(ro_model(tank_volume), relative_to=ASSETS)
+    return fo.emit_model(ro_model(tank_volume, delivery), relative_to=ASSETS)
 
 
 def energy_price(index: pd.DatetimeIndex) -> pd.Series:
@@ -145,3 +151,63 @@ def energy_price(index: pd.DatetimeIndex) -> pd.Series:
         & (index.hour < 21)
     )
     return pd.Series(np.where(peak, 0.18, 0.09), index, name="price")
+
+
+# Tutorial 6: the town the RO plant supplies. Its water demand varies through
+# the day and is lower at weekends; the meter that records it has faults.
+
+DEMAND_UNITS = {"demand": "m^3/hr"}
+ISSUE = pd.Timestamp("2025-07-08", tz="UTC")
+"""When the tutorial's forecast is made: the start of the model's two days."""
+
+
+def town_demand(seed: int = 3) -> pd.DataFrame:
+    """The town's true water demand, hourly, 1 June to 10 July 2025, in m^3/hr.
+
+    About 92 m^3/hr on average: low at night, a morning and an evening peak,
+    10 m^3/hr less at weekends, plus noise. Each value is the hour's average,
+    stamped at the hour's end, as a meter stamps it: 01:00 is 00:00 to 01:00.
+    """
+    time = pd.date_range("2025-06-01 01:00", "2025-07-10 00:00", freq="h", tz="UTC")
+    start = time - pd.Timedelta("1h")  # the hour each value describes
+    hour = start.hour + 0.5
+    daily = 18 * np.sin(2 * np.pi * (hour - 10) / 24) + 6 * np.sin(
+        4 * np.pi * (hour - 7) / 24
+    )
+    weekend = np.where(start.dayofweek >= 5, -10.0, 0.0)
+    rng = np.random.default_rng(seed)
+    demand = 92 + daily + weekend + rng.normal(0, 2.5, len(time))
+    return pd.DataFrame({"demand": demand}, time)
+
+
+def faulty_meter(
+    true: pd.DataFrame, seed: int = 4
+) -> tuple[pd.DataFrame, dict[str, pd.DatetimeIndex]]:
+    """What the town's meter recorded before :data:`ISSUE`, and its faults.
+
+    The true demand up to and including the reading stamped ``ISSUE``, with
+    twelve spikes (30 to 60 m^3/hr above the true value, inside the meter's
+    range), six dropouts that read -1, a
+    reading stuck for ten hours, and two outages with no readings (3 and 12
+    hours).
+
+    Returns:
+        The readings, and ``{fault: the stamps it hit}``.
+    """
+    rng = np.random.default_rng(seed)
+    raw = true[true.index <= ISSUE].copy()
+    stuck, outages = np.r_[401:410], np.r_[600:603, 800:812]
+    # Spikes and dropouts land a day or more from the ends, clear of the rest.
+    inner = np.setdiff1d(np.arange(24, len(raw) - 24), np.r_[395:415, 595:815])
+    spikes = rng.choice(inner, 12, replace=False)
+    raw.iloc[spikes, 0] += rng.uniform(30, 60, len(spikes))
+    dropouts = rng.choice(np.setdiff1d(inner, spikes), 6, replace=False)
+    raw.iloc[dropouts, 0] = -1.0
+    raw.iloc[stuck, 0] = raw.iloc[400, 0]  # stuck at the 400th reading's value
+    faults = {
+        "spike": raw.index[np.sort(spikes)],
+        "dropout": raw.index[np.sort(dropouts)],
+        "stuck": raw.index[stuck],
+        "outage": raw.index[outages],
+    }
+    return raw.drop(raw.index[outages]), faults

@@ -12,6 +12,7 @@ docs were built.
 | <a href="tutorials/03_surrogates.html">Surrogates</a> | Fitting surrogates from operating data, applying them, and checking them against the true curve |
 | <a href="tutorials/04_studies_and_sweeps.html">Studies and sweeps</a> | Study configs: sweep types, dry runs, `product` and `zip`, cases, comparing and exporting results |
 | <a href="tutorials/05_design_studies.html">Design studies</a> | Horizons; a demand projection per modeled year, set with `horizon[2030,*]`; how the data was lined up with each horizon's time steps; sizing; a sweep over demand scenarios; rebuilding a solved model |
+| <a href="tutorials/06_cleaning_and_forecasting.html">Cleaning and forecasting</a> | flex-signal with the orchestrator: cleaning a faulty meter, forecasting it and backtesting the forecaster, planning on each forecast, and holding each plan to the real demand |
 
 ## Running them yourself
 

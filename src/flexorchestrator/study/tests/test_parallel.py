@@ -219,7 +219,7 @@ def test_fit_variants_on_ray_match_fitting_here():
             {
                 "name": "late",
                 "regressor": "multilinear",
-                "window": {"start": times[24]},
+                "prep": {"start": times[24].isoformat()},
             },
         ],
     }

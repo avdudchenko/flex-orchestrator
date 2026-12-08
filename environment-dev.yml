@@ -2,7 +2,8 @@
 # flex-pse is the 0.3.1 release from git; to co-develop it, swap that line for
 # `-e ../flex-pse[parameterize,solvers,testing]`. Acquirium comes from git, pinned to
 # the same commit of main as environment.yml (the experiment/study API came with
-# PR #78; no release on PyPI has it yet), never from a local checkout. Binary
+# PR #78; no release on PyPI has it yet), never from a local checkout. flex-signal
+# comes from git too, pinned to a commit of main like environment.yml. Binary
 # solvers come from conda-forge; run
 # `idaes get-extensions` after creation for IPOPT.
 # Usage: conda env create -f environment-dev.yml
@@ -40,6 +41,8 @@ dependencies:
       - "ray<2.60"
       # Acquirium main (cbf6020, v0.4.1); keep in step with environment.yml
       - "acquirium @ git+https://github.com/DataDrivenCPS/acquirium.git@cbf6020b1ce423f9ffad55de9e9d9947e519812a"
+      # flex-signal main (7e9b12c, PR #6 merged); keep in step with environment.yml
+      - "flex-signal @ git+https://github.com/flex-pse/flex-signal.git@7e9b12c2c3f09c09e38d052baaf9f64a00ded3ac"
       # orchestrator server stack (FastAPI/uvicorn already come with acquirium)
       - httpx
       # parallel execution uses ray, which already comes with acquirium

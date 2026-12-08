@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- Outdated results and re-runs. Every result now also records the git commit
+  of flex-orchestrator and flex-pse when they were installed from git
+  (`flexorch_commit`, `flexpse_commit`). `result(tag).version_check()` says
+  whether a result was produced by other versions than the installed ones.
+  `rerun_result(tag)` runs it again with the installed versions (same spec,
+  overrides, model-input values, hooks and exported components), stores it as
+  `<tag>.rerun-<n>` with `flexorch_rerun_of` in its metadata, and returns
+  `compare_results()` of the two: whether every value matches within a
+  tolerance, and which keys changed. The original result is never changed.
 - `Orchestrator.submit_study` starts a study in the background and returns a
   job id; `study_status(job_id)` reports its state (`running`, `succeeded`,
   `failed`, `cancelled`), tasks done of total, the last message, counts and,
@@ -45,18 +54,23 @@
   `prep.timestamp` overrides it. Each selector's rows are labelled by the
   start of the period they describe before they're joined (`end` data moves
   back one spacing; `prep.resample` bins `(t, t + freq]` as `t`), then kept
-  within the fit's window as `[start, end)`. A surrogate, and an ARIMA
+  within `prep.start` / `prep.end` as `[start, end)`. A surrogate, and an ARIMA
   surrogate's `history`, then line up with the model's steps: a fit ending
   at `D` hands over to a model input starting at `D` with no sample skipped or
   used twice. Refitting end-stamped data gives labels one period earlier, so
   its `data_hash` changes; stored fits are left as they are. The fit records
-  a `timestamp` step and each selector's mark. Mirrors flex-signal's
-  `fit_data` / `FitPrep.timestamp`.
+  a `timestamp` step and each selector's mark.
 - Tutorials (`tutorials/`): marimo notebooks with charts of the data and
   of how it reaches the model, run as scripts by the tests and published, with
   their outputs, in the docs: a first result end to end, model inputs,
-  surrogates, studies and sweeps, and design studies.
-  The `tutorials` extra installs marimo and Altair.
+  surrogates, studies and sweeps, design studies, and cleaning and
+  forecasting with flex-signal (tutorial 6: a faulty meter cleaned with a
+  pipeline, a forecaster backtested against baselines, the plant planned on
+  each forecast with a `model_inputs` sweep, and each plan held to the real
+  demand). The `tutorials` extra installs marimo and Altair.
+- `examples/demand_forecast/`: the same flow as a script, with the cleaning
+  and forecasting pipelines as flex-signal JSON specs and the plans as a study
+  config, stored on disk.
 - Documentation, built with Sphinx (`docs/`) and published to GitHub Pages
   from main: installation, a quick start, explanations of connecting,
   studies, storage, Ray, embedding and extending, and the API reference.
@@ -120,6 +134,28 @@
   A battery's starting charge is now `charge_init` (was `charge_start`).
   The units a fit's spec records are written with `^` exponents
   (`meter^3/hour`), since flex-pse can't parse pint's `**`.
+- flex-orchestrator now depends on flex-signal (a core dependency, from git
+  `main`, pinned by commit like Acquirium until it's released), and its own
+  copies of flex-signal's code are gone. Model inputs are lined up with
+  flex-signal's `to_grid` / `data_window`, fit data is prepared with its
+  `fit_data` / `split_holdout`, and the flex-pse `time_grid` and
+  `apply_values` hooks use `flexsignal.integrations.flexpse` (a design spec is
+  still split into horizons here). The configs take flex-signal's shapes:
+  - A model input's alignment fields are `GridOptions`' (the same names and
+    defaults as before). `InputResample` is gone; `resample` is a
+    `GridResample`.
+  - A fit's `prep` is `FitPrep`. `Prep` and `Resample` are gone, and so is the
+    fit's `window`: use `prep.start` / `prep.end`, which keep the rows labelled
+    in `[start, end)`. A variant's `prep` is merged into the base's field by
+    field, so `{"prep": {"start": ...}}` keeps the base's `gaps`. `prep` also
+    takes flex-signal's `rename` and `timezone`.
+  - `flexorchestrator.inputs.scopes` is gone: use `flexsignal.handoff`'s
+    `grids_of`, `scope_of` and `targets`.
+  - Behaviour that changes: end-stamped data coarser than a model's steps (and
+    not summed) moves back to the start of its period first, so it lands on
+    the steps of its own period instead of one period late. `apply_values`
+    also sets a mutable Param a path names. A fit's `steps` no longer count
+    rows in the `timestamp` step, and gain a `window` step.
 - A design study no longer refuses `model_inputs`.
 - The import package is renamed `flexorchestrator`, matching flex-pse's
   `flexcore`, `flexdesign` and the rest: `from flexorchestrator import

@@ -185,6 +185,28 @@ def test_design_study_scenarios():
     shutil.rmtree(EXAMPLES / "design_study" / "on_disk_scenarios")
 
 
+def test_demand_forecast():
+    pytest.importorskip("flexops")
+    out = script(EXAMPLES / "demand_forecast" / "example.py")
+    assert "{'succeeded': 3}" in out
+    # The cleaner flagged every dropout and spike, and the forecast beat the
+    # same hour yesterday.
+    assert "'OUT_OF_RANGE': 6, 'RATE_OF_CHANGE': 12" in out
+    [skill] = [x for x in out.splitlines() if x.startswith("backtest forecast_")]
+    assert float(skill.rsplit()[-1]) > 0.3
+    # Planned on the forecast, the tank stays close to its plan on the real
+    # demand; planned on no forecast, it runs far short.
+    lowest = {
+        line.split(":")[0]: float(line.split("lowest ")[1].split()[0])
+        for line in out.splitlines()
+        if line.startswith("plan_") and "lowest" in line
+    }
+    assert lowest["plan_actual"] >= -1e-6
+    assert -20 < lowest["plan_forecast"] and lowest["plan_flat"] < -50
+    assert "plan_forecast read demand_forecast 2025-07-08 00:00:00" in out
+    shutil.rmtree(EXAMPLES / "demand_forecast" / "on_disk")
+
+
 POPULATE = """
 import json, sys
 from flexorchestrator.export import ExportedSeries, ModelData

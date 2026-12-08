@@ -111,12 +111,12 @@ FIT = {
         {
             "name": "week1",
             "regressor": "multilinear",
-            "window": {"end": "2025-06-07T23:00:00Z"},
+            "prep": {"end": "2025-06-08T00:00:00Z"},
         },
         {
             "name": "week2",
             "regressor": "multilinear",
-            "window": {"start": "2025-06-08T00:00:00Z"},
+            "prep": {"start": "2025-06-08T00:00:00Z"},
         },
         {"name": "average", "regressor": "constant_intensity"},
     ],
