@@ -575,8 +575,7 @@ def _(TANK, mo, plans):
     _flat, _best = _by.loc["flat"], _by.loc["actual"]
     _regression = _by.loc["regression"]
     _extra = _regression["planned cost (USD)"] - _best["planned cost (USD)"]
-    mo.md(
-        f"""
+    mo.md(f"""
     Every plan uses the whole tank: on the demand it was given, the cheapest
     schedule runs it down to empty before the evening peak, so any error in
     the demand shows. The flat plan looks cheapest
@@ -590,8 +589,7 @@ def _(TANK, mo, plans):
 
     The backtest's error says how far off a forecast usually is, and so how
     much of the tank to keep in reserve when planning on one.
-    """
-    )
+    """)
     return
 
 
