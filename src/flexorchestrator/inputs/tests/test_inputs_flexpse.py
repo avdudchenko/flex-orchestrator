@@ -113,7 +113,7 @@ def test_streams_set_the_pump_flow_on_acquirium(
 
     def line(name):
         return {
-            "streams": [{"source_id": historian, "ref_name": name}],
+            "streams": [{"source_id": historian, "stream_name": name}],
             "timestamp": "start",
             "rename": {"*": FLOW},
         }

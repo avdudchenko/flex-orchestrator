@@ -72,7 +72,7 @@ def test_a_failed_replacement_keeps_the_old_result(orch):
 def test_replace_a_dataset(orch):
     orch.store_data("d", table(1.0))
     orch.store_data("d", table(2.0), replace=True)
-    assert orch.get_data("d")["x"].to_list() == [2.0] * 3
+    assert orch.get_data("d").stream("x").tolist() == [2.0] * 3
     assert len(live(orch, "data")) == 1
 
 

@@ -106,9 +106,12 @@ SELECT ?ref WHERE {{ <urn:test:{key}:feed> ref:hasExternalReference ?ref }}"""
     assert found["rows"] == [[refs["feed"]]]
     info = aq_orch.backend.stream_info([refs["feed"]])
     assert info[refs["feed"]] == {
-        "name": f"FT_{key}_feed",
+        "source_id": historian["source"],
+        "stream_name": f"FT_{key}_feed",
         "label": f"feed flow {key}",
+        "property_uri": f"urn:test:{key}:feed",
         "unit": "M3-PER-HR",
+        "source_unit": None,  # registered by a driver, not by store_streams
     }
     assert aq_orch.backend.stream_info([]) == {}
     assert [s["ref"] for s in aq_orch.backend.find_streams(f"FEED FLOW {key}")] == [
@@ -132,7 +135,7 @@ SELECT ?ref WHERE {{ <urn:test:{key}:feed> ref:hasExternalReference ?ref }}"""
         regressor="multilinear",
         X={
             "streams": [
-                {"source_id": historian["source"], "ref_name": f"FT_{key}_feed"}
+                {"source_id": historian["source"], "stream_name": f"FT_{key}_feed"}
             ],
             "rename": {"*": "flow_in"},
         },
@@ -143,7 +146,7 @@ SELECT ?ref WHERE {{ <urn:test:{key}:feed> ref:hasExternalReference ?ref }}"""
         aq_orch.fit_surrogate(
             tag="y",
             regressor="multilinear",
-            X={"streams": [{"source_id": historian["source"], "ref_name": "nope"}]},
+            X={"streams": [{"source_id": historian["source"], "stream_name": "nope"}]},
             y={"ref_uris": [refs["biogas"]]},
         )
     with pytest.raises(FitError, match="matched 2 streams"):
@@ -170,8 +173,9 @@ def test_stream_info_names_unlabelled_and_misses_unknown_streams(
     missing = aq_orch.backend.stream_ref(source, "no_such_stream")
     feed = historian["refs"]["feed"]
     info = aq_orch.backend.stream_info([bare, missing, feed])
-    assert info[bare] == {"name": f"FT_{key}_bare", "label": None, "unit": None}
-    assert info[missing] == {"name": None, "label": None, "unit": None}
+    assert info[bare]["stream_name"] == f"FT_{key}_bare"
+    assert (info[bare]["label"], info[bare]["unit"]) == (None, None)
+    assert set(info[missing].values()) == {None}
     assert info[feed]["unit"] == "M3-PER-HR"
     assert aq_orch.backend.stream_rows(missing) == []
     rows = aq_orch.backend.stream_rows(feed)

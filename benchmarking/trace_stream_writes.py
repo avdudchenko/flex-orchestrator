@@ -68,7 +68,9 @@ def streams(ac):
 
     t0 = time.perf_counter()
     payload = [
-        StreamInsert(source_id="raw", ref_name=key, values=rows).model_dump(mode="json")
+        StreamInsert(source_id="raw", stream_name=key, values=rows).model_dump(
+            mode="json"
+        )
         for key, rows in DATA.items()
     ]
     body = json.dumps(payload)
@@ -96,7 +98,7 @@ def streams(ac):
     table = pa.table(
         {
             "ts": [t for rows in DATA.values() for t, _ in rows],
-            "ref_name": [key for key, rows in DATA.items() for _ in rows],
+            "stream_name": [key for key, rows in DATA.items() for _ in rows],
             "value": [v for rows in DATA.values() for _, v in rows],
         }
     )

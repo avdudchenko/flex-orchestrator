@@ -3,6 +3,42 @@
 ## Unreleased
 
 ### Added
+- One way to put data in the store and read it back, as a flex-signal
+  `SignalFrame` by default. `store_streams(source, data, units, labels=,
+  property_uris=, replace=)` writes raw data to the general store, a stream
+  of `source` per column: Acquirium's general store (registered with
+  `register_streams`, labelled, linked to a plant property when
+  `property_uris=` names one), or one the memory and files backends now keep
+  too. `get_data` reads every kind of data a fit or model input can select: a
+  dataset (`get_data("meter")`), general-store streams
+  (`get_data(source="historian", streams=["FT_101"])`, `ref_uris=`,
+  `resolve=` by label, `sparql=`), a result's timeseries (`result=`,
+  `keys=`), or a `Selector`, with `start`, `end`, `units=` (converted),
+  `rename=` and `timestamp=`. Each stream of the frame carries its unit, where
+  it came from (`source`: the stream's reference URI, or
+  `result:<tag>@<run_id>`) and a stream's label (`description`); a gap is
+  flagged `MISSING`. `streams(source)`, `find_streams(text)` and `datasets()`
+  list what is stored. Fits and model inputs read through the same path, so
+  a model input's provenance also counts the stored values flex-signal
+  imputed. Tutorial 6 and the `demand_forecast` example load the raw meter
+  with `store_streams`, read it back, clean it and store the result as a
+  dataset.
+- Every unit is stored twice: as given (`source_unit`) and as its QUDT key
+  (`unit`) when one is found, for datasets and streams alike. Not every Pyomo
+  or pint unit is in QUDT: one that isn't is kept as text and read back as
+  given (`stored_unit`).
+- Datasets keep a flex-signal `SignalFrame` whole. `store_data` takes a
+  SignalFrame (as well as a polars or pandas DataFrame) and stores its
+  quality flags, each stream's metadata (`units`, `timestamp`, `source`,
+  `issue_time`, ...) and its history; `get_data` gives them back, so a
+  pipeline's output round-trips exactly (`back.equals(sf)`). A column with
+  any flag set stores its flags as the timeseries `<name>/<column>__flags`;
+  the metadata and history go in the dataset's manifest under `signal`, in
+  the layout flex-signal's Parquet files use, so they belong to each stored
+  run and may change when the dataset is replaced (only units stay with the
+  name). `units=` replaces a SignalFrame's own units. Archives carry the
+  flags (`columns[...].flags`) and the manifest, so an import restores them.
+  Tutorial 6 and the `demand_forecast` example store and read SignalFrames.
 - Outdated results and re-runs. Every result now also records the git commit
   of flex-orchestrator and flex-pse when they were installed from git
   (`flexorch_commit`, `flexpse_commit`). `result(tag).version_check()` says
@@ -113,6 +149,39 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
+- Storing a dataset, a result, fitted parameters or a spec now records the
+  whole run in one call. The new `backend.record_many(run_id, values)`
+  checks every label first; on Acquirium it sends one
+  `record_experiment_batch` per 250,000 samples instead of one request per
+  column, which cuts the graph overhead of storing wide frames into a study
+  with many runs.
+- Names follow Acquirium's. A selector's `streams` takes stream names with
+  `source` (`{"source": "historian", "streams": ["FT_101"]}`), or
+  `{source_id, stream_name}` pairs: `StreamName.ref_name` is now
+  `stream_name`. `Selector.source`, the key a selector reads, is now
+  `Selector.kind`, and a selector's provenance names it `kind` (was
+  `source`). A dataset column's metadata `unit_text` is now `source_unit`; a
+  dataset's manifest has `units` (the QUDT keys, was `qudt_units`) and
+  `source_units` (as written, was `units`); an archive's dataset column has
+  `unit` (the QUDT key, was `qudt_unit`) and `source_unit` (was `unit`). The
+  backends' general-store methods take `stream_name`, and `stream_info`
+  returns `source_id`, `stream_name`, `label`, `property_uri`, `unit` and
+  `source_unit`. Studies stored before this change need storing again.
+- A dataset read back has each stream's unit as a Pyomo unit where it can:
+  `m3/day`, which pint doesn't read, comes back as `meter**3/day` on a
+  backend that finds its QUDT key. Storing it again under the same name is
+  the same unit, not another one.
+- Stream selector errors are `StorageError` from `get_data` (fits and model
+  inputs still raise `FitError` and `ModelInputError`).
+- Reads return a flex-signal `SignalFrame` by default: the orchestrator's
+  `frame` is now `"signal"` (was `"polars"`), for `get_data`, a result's
+  `to_frame()` and a loaded result's `to_frame()`. Pass `frame="polars"` or
+  `frame="pandas"` (to the orchestrator or the call) for a plain table. A
+  result's SignalFrame carries each key's Pyomo unit and is stamped at the
+  `start` of each step, as flex-pse's results are. A dataset column's
+  missing value now keeps its row (flagged `MISSING`) when the column is
+  read on its own, instead of dropping it. A dataset column can't be named
+  `*__flags`.
 - `delete("data", name)` raises: a dataset can't be deleted, because its
   columns stay declared in the study, with their units, after its runs are
   gone (Acquirium can't remove one declaration). Delete the whole study with
