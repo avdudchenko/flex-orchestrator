@@ -36,7 +36,7 @@ from flexsignal.core.flags import Flag
 from flexsignal.core.meta import DEFAULT_TIMESTAMP, TimestampMark
 
 from flexorchestrator import data as datasets
-from flexorchestrator.backend.base import to_utc
+from flexorchestrator.backend.base import Overlap, to_utc
 from flexorchestrator.errors import StorageError, UnitError
 from flexorchestrator.export.units import (
     UnitMapper,
@@ -359,6 +359,8 @@ class StoredStreams:
         rows: ``{column: samples written}``; a missing value is no sample.
         units: ``{column: QUDT key or None}``.
         source_units: ``{column: unit as given, or None}``.
+        skipped: ``{column: samples left out}``, already stored
+            (``overlap="keep"``).
     """
 
     source_id: str
@@ -366,6 +368,7 @@ class StoredStreams:
     rows: dict[str, int]
     units: dict[str, str | None]
     source_units: dict[str, str | None]
+    skipped: dict[str, int] = field(default_factory=dict)
 
 
 def store_streams(
@@ -379,6 +382,7 @@ def store_streams(
     property_uris: Mapping[str, str] | None = None,
     time_column: str | None = None,
     replace: bool = False,
+    overlap: Overlap = "keep",
 ) -> StoredStreams:
     """Write each column of ``data`` as a stream of ``source`` in the general store.
 
@@ -439,11 +443,12 @@ def store_streams(
         ]
         for column in columns
     }
-    backend.write_stream_rows(source, rows, replace=replace)
+    written = backend.write_stream_rows(source, rows, replace=replace, overlap=overlap)
     return StoredStreams(
         source,
         {column: refs[column] for column in columns},
-        {column: len(found) for column, found in rows.items()},
+        {column: written.get(column, 0) for column in columns},
         keys,
         {column: texts.get(column) for column in columns},
+        {column: len(rows[column]) - written.get(column, 0) for column in columns},
     )

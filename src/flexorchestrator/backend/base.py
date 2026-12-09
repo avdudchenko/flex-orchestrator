@@ -32,6 +32,9 @@ from flexorchestrator.errors import StorageError
 Role = Literal["input", "output"]
 VariableKind = Literal["timeseries", "scalar", "json", "table", "file"]
 RunStatus = Literal["running", "succeeded", "failed"]
+Overlap = Literal["keep", "replace", "error"]
+"""What a write does at a stamp already stored: keep it, replace it, or raise."""
+OVERLAPS = ("keep", "replace", "error")
 Row = tuple[datetime, float]
 """One timeseries sample, ``(timestamp, value)``."""
 
@@ -174,6 +177,27 @@ class StorageBackend(Protocol):
                 declared is caught before anything is recorded.
         """
 
+    def extend_run(
+        self,
+        run_id: str,
+        values: Mapping[str, Any],
+        *,
+        drop: Mapping[str, Sequence[datetime]] | None = None,
+    ) -> None:
+        """Add to a run that succeeded: how a stored dataset grows.
+
+        For a timeseries, the stamps in ``drop[label]`` are removed first, then
+        ``values[label]``'s samples are added; a stamp the series has takes the
+        new value. A timeseries the run hasn't recorded starts empty. Any other
+        kind is recorded again, replacing its value. Labels new to the run
+        follow those it has.
+
+        Raises:
+            StorageError: If the run didn't succeed (a running one records with
+                :meth:`record_many`), a label isn't declared, or a value doesn't
+                fit; then nothing is changed.
+        """
+
     def finish_run(self, run_id: str) -> None:
         """Mark a running run ``succeeded``."""
 
@@ -279,15 +303,35 @@ class StreamStore(Protocol):
         rows: Mapping[str, Sequence[Row]],
         *,
         replace: bool = False,
-    ) -> int:
-        """Write samples to registered streams; return how many were written.
+        overlap: Overlap = "keep",
+    ) -> dict[str, int]:
+        """Write samples to registered streams; return ``{stream_name: written}``.
 
-        A sample at a stamp the stream has replaces it. With ``replace``, each
+        At a stamp a stream already has, ``overlap`` decides: ``"keep"`` the
+        stored sample (so a batch sent twice, by a driver that reconnected,
+        say, adds nothing the second time), ``"replace"`` it, or raise
+        (``"error"``) before anything is written. With ``replace``, each
         stream named keeps exactly the samples given.
+
+        Raises:
+            StorageError: If a stream isn't registered, a sample isn't a number,
+                or ``overlap="error"`` and a stamp is already stored.
         """
 
     def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:
         """Return a stream's samples between ``start`` and ``end``, oldest first."""
+
+    def stream_end(self, ref: str) -> datetime | None:
+        """Return the time of a stream's newest sample, or ``None`` if it has none.
+
+        A driver feeding live data picks up from here after a restart.
+        """
+
+    def drop_stream_rows(self, ref: str, before: datetime) -> int:
+        """Delete a stream's samples older than ``before``; return how many.
+
+        For raw data past its use: with TimescaleDB, whole chunks go at once.
+        """
 
     def stream_info(self, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Return ``{ref: {field: value}}`` for :data:`STREAM_FIELDS`.

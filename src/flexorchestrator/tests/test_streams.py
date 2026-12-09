@@ -105,18 +105,38 @@ def test_a_unit_qudt_doesnt_have_reads_back_as_given(orch, source):
 
 
 @pytest.mark.on_acquirium
-def test_samples_are_added_or_replaced(orch, source):
+def test_samples_are_added_kept_or_replaced(orch, source):
     kw = {"power": "kW"}
+
+    def power():
+        return orch.get_data(source=source, streams=["power"]).stream("power").tolist()
+
     orch.store_streams(source, meter(3)[["power"]], kw)
     later = meter(3, first=2)[["power"]] + 100.0
-    orch.store_streams(source, later, kw)
-    back = orch.get_data(source=source, streams=["power"]).stream("power")
-    assert back.tolist() == [20.0, 22.0, 124.0, 126.0, 128.0]  # 02:00 replaced
+    stored = orch.store_streams(source, later, kw)  # overlap="keep"
+    assert (stored.rows, stored.skipped) == ({"power": 2}, {"power": 1})
+    assert power() == [20.0, 22.0, 24.0, 126.0, 128.0]  # 02:00 kept
+    again = orch.store_streams(source, later, kw)  # sent again: nothing new
+    assert (again.rows, again.skipped) == ({"power": 0}, {"power": 3})
+    with pytest.raises(StorageError, match="3 sample.*already stored"):
+        orch.store_streams(source, later, kw, overlap="error")
+    orch.store_streams(source, later, kw, overlap="replace")
+    assert power() == [20.0, 22.0, 124.0, 126.0, 128.0]  # 02:00 replaced
     orch.store_streams(source, meter(2)[["power"]], kw, replace=True)
-    assert orch.get_data(source=source, streams=["power"]).stream("power").tolist() == [
-        20.0,
-        22.0,
-    ]
+    assert power() == [20.0, 22.0]
+
+
+def test_a_live_driver_resumes_from_the_stream_end(orch, source):
+    assert orch.stream_end(source, "power") is None
+    orch.store_streams(source, meter(4)[["power"]], {"power": "kW"})
+    assert orch.stream_end(source, "power") == START + 3 * HOUR
+    dropped = orch.drop_stream_data(source, START + 2 * HOUR)
+    assert dropped == {"power": 2}
+    back = orch.get_data(source=source, streams=["power"])
+    assert back.index[0] == START + 2 * HOUR and len(back) == 2
+    keeper = Orchestrator(orch.backend, allow_delete=False)
+    with pytest.raises(StorageError, match="allow_delete=False"):
+        keeper.drop_stream_data(source, START + 3 * HOUR)
 
 
 @pytest.mark.on_acquirium

@@ -8,6 +8,8 @@ Backends
 
 .. automodule:: flexorchestrator.backend
 
+.. autoclass:: flexorchestrator.backend.PostgresBackend
+
 .. autoclass:: flexorchestrator.backend.AcquiriumBackend
 
 .. autodata:: flexorchestrator.backend.base.Row

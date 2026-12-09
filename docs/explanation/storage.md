@@ -84,9 +84,62 @@ text because Acquirium converts a stream's values into its property's unit.
 
 On Acquirium, the general store is Acquirium's own: streams are registered
 with `register_streams`, labelled, and linked to a plant property when
-`property_uris=` names one. The memory and files backends keep a general
-store of their own, with the same names and units but no plant graph, so the
-`sparql` selector needs Acquirium.
+`property_uris=` names one. The memory, files and Postgres backends keep a
+general store of their own, with the same names and units but no plant graph,
+so the `sparql` selector needs Acquirium. On Postgres with TimescaleDB, the
+streams' samples are in a hypertable.
+
+## Adding data as it arrives
+
+Data often comes in pieces: a logging drive read again after it grew, a
+backfill, or a live driver sending a batch every few seconds. Both kinds of
+data can grow without being stored again:
+
+```python
+orch.append_data("meter_clean", next_week)           # a dataset
+orch.store_streams("site_meter", batch, units=...)   # general-store streams
+```
+
+The rows of `append_data` join the dataset in time order. They carry the
+same columns, or some of them, in the same units. A column left out is a gap
+at the new rows, flagged `MISSING`. Flags, stream metadata and history carry
+over, and the manifest records each append.
+
+### Overlap
+
+An overlap is a new row (or sample) at a timestamp that is already stored.
+Both calls take `overlap=`:
+
+| `overlap=` | At a stored timestamp | For |
+| --- | --- | --- |
+| `"keep"` (the default) | The stored value stays; the new one is left out. | Sending the same data again adds nothing: a drive read twice, a driver resending after a reconnect. |
+| `"replace"` | The new value wins. | Correcting or re-cleaning a window. |
+| `"error"` | Raise `StorageError` and write nothing. | Data that should never overlap. |
+
+What was written is in the result. `append_data` reports `appended`,
+`replaced` and `skipped` rows. `store_streams` reports `skipped` samples per
+stream. `store_streams(..., replace=True)` is different: it keeps exactly the
+given samples and removes the rest.
+
+### A live driver
+
+A driver asks where each stream ends when it starts, then sends only what
+came after:
+
+```python
+since = orch.stream_end("site_meter", "flow")    # None for a new stream
+orch.store_streams("site_meter", read_since(since), units={"flow": "m^3/hr"})
+```
+
+Raw samples past their use can be deleted, while the streams stay
+registered:
+
+```python
+orch.drop_stream_data("site_meter", before=datetime(2026, 1, 1, tzinfo=UTC))
+```
+
+Acquirium can't add to a stored dataset (`append_data` raises; store it
+again with `replace=True`), and can't delete stream samples.
 
 ## Specs and their files
 

@@ -132,6 +132,56 @@ def test_record_many_refuses_an_undeclared_label(backend, study):
         backend.record_many(run_id, {"x": 1.0, "nope": 2.0})
 
 
+def _refuses_extend(backend):
+    return type(backend).__name__ == "AcquiriumBackend"
+
+
+def test_extend_run_adds_samples_and_replaces_values(backend, study):
+    backend.declare(study, "v", role="input", kind="timeseries")
+    backend.declare(study, "w", role="input", kind="timeseries")
+    backend.declare(study, "manifest", role="input", kind="json")
+    run_id = backend.start_run(study, {})
+    backend.record_many(
+        run_id,
+        {
+            "manifest": {"rows": 3},
+            "v": list(zip(hours(3), [1.0, 2.0, 3.0], strict=True)),
+        },
+    )
+    with pytest.raises(StorageError):
+        backend.extend_run(run_id, {"v": []})  # still running
+    backend.finish_run(run_id)
+    extend = {
+        "v": list(zip(hours(5)[2:], [30.0, 4.0, 5.0], strict=True)),  # 2 replaced
+        "w": [(hours(5)[4], 9.0)],  # new to the run
+        "manifest": {"rows": 5},
+    }
+    if _refuses_extend(backend):
+        with pytest.raises(StorageError, match="replace=True"):
+            backend.extend_run(run_id, extend)
+        return
+    backend.extend_run(run_id, extend, drop={"v": [hours(3)[0]]})
+    records = {r.label: r for r in backend.records(study, run_id)}
+    assert list(records) == ["manifest", "v", "w"]
+    assert [v for _, v in records["v"].rows] == [2.0, 30.0, 4.0, 5.0]
+    assert records["v"].rows[0][0] == hours(3)[1].replace(tzinfo=UTC)
+    assert records["w"].rows == [(hours(5)[4].replace(tzinfo=UTC), 9.0)]
+    assert records["manifest"].value == {"rows": 5}
+
+
+def test_extend_run_checks_everything_first(backend, study):
+    backend.declare(study, "v", role="input", kind="timeseries")
+    run_id = backend.start_run(study, {})
+    backend.record(run_id, "v", [(T0, 1.0)])
+    backend.finish_run(run_id)
+    with pytest.raises(StorageError):
+        backend.extend_run(run_id, {"v": [(hours(2)[1], 2.0)], "nope": 1})
+    with pytest.raises(StorageError):
+        backend.extend_run(run_id, {"v": [(hours(2)[1], None)]})
+    [record] = backend.records(study, run_id)
+    assert record.rows == [(T0.replace(tzinfo=UTC), 1.0)]
+
+
 def test_timestamps_come_back_in_utc(backend, study):
     backend.declare(study, "v", role="output", kind="timeseries")
     run_id = backend.start_run(study, {})

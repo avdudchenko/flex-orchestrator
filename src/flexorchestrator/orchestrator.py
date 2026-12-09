@@ -36,13 +36,14 @@ import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError, distribution, version
 from typing import Any, Literal, Self
 
 from flexorchestrator import access, frames, results, signals, spec_store
 from flexorchestrator import data as datasets
 from flexorchestrator.assets import collect_assets, find_assets, materialize_spec
-from flexorchestrator.backend.base import StorageBackend
+from flexorchestrator.backend.base import StorageBackend, to_utc
 from flexorchestrator.connection import Connection, DBCredentials, connect
 from flexorchestrator.data import DATA_KIND, StoredData
 from flexorchestrator.errors import (
@@ -98,6 +99,8 @@ _VERSION_KEYS = {
     "acquirium": "acquirium_version",
 }
 """dict: Distribution -> the run metadata key recording its version."""
+DEFAULT_FILES = os.path.join(".flexorch", "files")
+"""str: The folder ``Orchestrator()`` keeps its store in, with no store named."""
 RESULT_KIND = "result"
 MODEL_SPEC = "model_spec"
 SURROGATE_SPEC = "surrogate_spec"
@@ -325,30 +328,40 @@ class ResultHandle(results.ResultReads):
 class Orchestrator:
     """Studies, model results and hooks on one storage backend.
 
-    Without ``backend``, it connects to Acquirium in one of three modes:
+    Without ``backend``, the arguments pick the store:
 
-    - ``Orchestrator()``: a local managed Acquirium with DuckDB in
-      ``data_dir`` (``.flexorch`` by default);
+    - ``Orchestrator()``: a folder on disk, ``.flexorch/files``
+      (:class:`~flexorchestrator.backend.FileBackend`);
+    - ``Orchestrator(postgres="postgresql://flexorch@host/flexorch")``: a
+      Postgres server (:class:`~flexorchestrator.backend.postgres.PostgresBackend`),
+      shared by every process that connects to it;
+    - ``Orchestrator(data_dir=...)``: a local managed Acquirium with DuckDB;
     - ``Orchestrator(db="postgresql://host/db", data_dir=...)``: a managed
-      Acquirium on Postgres, with the login from ``FLEXORCH_DB_PASSWORD_FILE``,
-      ``FLEXORCH_DB_USER`` / ``FLEXORCH_DB_PASSWORD`` or libpq's ``PG*`` /
-      ``~/.pgpass``, never from script code;
-    - ``Orchestrator(acquirium_url="http://acquirium:8000")``: a running one.
+      Acquirium on Postgres;
+    - ``Orchestrator(acquirium_url="http://acquirium:8000")``: a running
+      Acquirium.
+
+    A Postgres login comes from ``FLEXORCH_DB_PASSWORD_FILE``,
+    ``FLEXORCH_DB_USER`` / ``FLEXORCH_DB_PASSWORD`` or libpq's ``PG*`` /
+    ``~/.pgpass``, never from script code. ``FLEXORCH_POSTGRES_URL`` or
+    ``FLEXORCH_ACQUIRIUM_URL`` (from ``environ``) selects that store for the
+    whole process, so a container or host application points the library at
+    its store without code.
 
     Args:
         backend: The store, e.g. :class:`~flexorchestrator.backend.FileBackend`
-            (a folder on disk, no Acquirium),
+            (a folder on disk),
             :class:`~flexorchestrator.backend.MemoryBackend` or
             :class:`~flexorchestrator.backend.AcquiriumBackend`. Leave it out
-            to connect to Acquirium with the arguments below.
+            to pick one with the arguments below.
         study: A study to select; it must exist.
-        data_dir: The managed Acquirium's directory (modes 1 and 2).
-        db: A Postgres URL without a password (mode 2).
-        acquirium_url: A running Acquirium (mode 3). ``FLEXORCH_ACQUIRIUM_URL``
-            (from ``environ``) selects it for the whole process, which is how a
-            container or a host application points the library at its
-            Acquirium; while it's set, passing another store raises (see
-            :func:`~flexorchestrator.connection.connect`).
+        postgres: A Postgres URL without a password: the Postgres backend.
+            ``FLEXORCH_POSTGRES_URL`` sets it too.
+        data_dir: The managed Acquirium's directory.
+        db: A Postgres URL without a password, for a managed Acquirium on it.
+        acquirium_url: A running Acquirium. ``FLEXORCH_ACQUIRIUM_URL`` sets it
+            for the whole process; while it's set, passing another store
+            raises (see :func:`~flexorchestrator.connection.connect`).
         db_credentials: An explicit Postgres login, for developers and tests.
         hooks: Hooks that replace the flex-pse defaults, slot by slot.
         registry: Where registered hook names resolve.
@@ -397,6 +410,7 @@ class Orchestrator:
         backend: StorageBackend | None = None,
         *,
         study: str | None = None,
+        postgres: str | None = None,
         data_dir: str | os.PathLike[str] | None = None,
         db: str | None = None,
         acquirium_url: str | None = None,
@@ -416,19 +430,16 @@ class Orchestrator:
         self.user: str | None = None
         self._handle = False
         self._root = self  # the orchestrator a study handle came from
+        self._owned: Any = None  # a backend this orchestrator opened and closes
+        stores = (postgres, data_dir, db, acquirium_url, db_credentials)
         if backend is None:
-            self.connection = connect(
-                data_dir=data_dir,
-                db=db,
-                acquirium_url=acquirium_url,
-                db_credentials=db_credentials,
-                environ=environ,
+            backend = self._open_store(
+                postgres, data_dir, db, acquirium_url, db_credentials, environ
             )
-            backend = self.connection.backend()
-        elif any(a is not None for a in (data_dir, db, acquirium_url, db_credentials)):
+        elif any(a is not None for a in stores):
             raise ValueError(
-                "Pass either a backend or connection arguments (data_dir, db, "
-                "acquirium_url, db_credentials), not both."
+                "Pass either a backend or connection arguments (postgres, "
+                "data_dir, db, acquirium_url, db_credentials), not both."
             )
         self.backend = backend
         self.hooks = self.build_hooks().merged(hooks) if hooks else self.build_hooks()
@@ -485,6 +496,53 @@ class Orchestrator:
                     plugin.on_shutdown(self)
         if self.connection is not None:
             self.connection.close()
+        if self._owned is not None:
+            self._owned.close()
+            self._owned = None
+
+    def _open_store(
+        self,
+        postgres: str | None,
+        data_dir: Any,
+        db: str | None,
+        acquirium_url: str | None,
+        credentials: DBCredentials | None,
+        environ: Mapping[str, str] | None,
+    ) -> StorageBackend:
+        """Open the store the arguments (or the environment) pick; see the class."""
+        env = os.environ if environ is None else environ
+        postgres = postgres or env.get("FLEXORCH_POSTGRES_URL") or None
+        acquirium = (data_dir, db, acquirium_url, env.get("FLEXORCH_ACQUIRIUM_URL"))
+        if postgres is not None:
+            if any(a is not None and a != "" for a in acquirium):
+                raise ValueError(
+                    "postgres= (or FLEXORCH_POSTGRES_URL) picks the Postgres "
+                    "backend; don't combine it with Acquirium's data_dir, db or "
+                    "acquirium_url (or FLEXORCH_ACQUIRIUM_URL)."
+                )
+            from flexorchestrator.backend.postgres import PostgresBackend
+
+            self._owned = PostgresBackend(
+                postgres, credentials=credentials, environ=environ
+            )
+            return self._owned
+        if all(not a for a in acquirium):
+            if credentials is not None:
+                raise ValueError(
+                    "db_credentials need a Postgres store: postgres= or db=."
+                )
+            from flexorchestrator.backend.files import FileBackend
+
+            # Absolute, so a later chdir doesn't move the store.
+            return FileBackend(os.path.abspath(DEFAULT_FILES))
+        self.connection = connect(
+            data_dir=data_dir,
+            db=db,
+            acquirium_url=acquirium_url,
+            db_credentials=credentials,
+            environ=environ,
+        )
+        return self.connection.backend()
 
     def __enter__(self) -> "Orchestrator":
         """Return the orchestrator; :meth:`close` runs on exit."""
@@ -1191,6 +1249,64 @@ class Orchestrator:
 
         return self._guarded(DATA_KIND, name, replace, write)
 
+    def append_data(
+        self,
+        name: str,
+        df: Any,
+        units: dict[str, str | None] | None = None,
+        *,
+        time_column: str | None = None,
+        overlap: Literal["keep", "replace", "error"] = "keep",
+    ) -> StoredData:
+        """Add rows to the stored dataset ``name``: new readings, a backfill.
+
+        The new rows join the dataset in time order; ``get_data`` then reads
+        them with the rest. Overlap is a row at a timestamp the dataset already
+        has:
+
+        - ``"keep"`` (the default): the stored row stays and the new one is
+          left out, so appending the same file twice, or a logging drive again
+          after it grew, adds only what's new;
+        - ``"replace"``: the new row's values and flags win, for the columns
+          the new data has; to correct or re-clean a window;
+        - ``"error"``: raise and write nothing.
+
+        Args:
+            name: The dataset.
+            df: A SignalFrame or DataFrame with some or all of its columns, in
+                the same units. A column left out is a gap at the new rows.
+            units: ``{column: unit}``, which must be the stored units.
+            time_column: A DataFrame's datetime column (as for
+                :meth:`store_data`).
+            overlap: ``"keep"``, ``"replace"`` or ``"error"``.
+
+        Returns:
+            The dataset after the append: its row count, and how many rows
+            were appended, replaced and skipped.
+
+        Raises:
+            TagNotFoundError: If there's no dataset ``name``.
+            StorageError: If the data has a column the dataset doesn't, another
+                unit, or (``"error"``) a stored timestamp; or the backend can't
+                extend a dataset (Acquirium: store it again with
+                ``replace=True``).
+
+        Example:
+            >>> orch.append_data("plant_log", today)  # doctest: +SKIP
+            >>> orch.append_data("plant_log", fix, overlap="replace")  # doctest: +SKIP
+        """
+        signal = signals.as_signal(df, units, time_column)
+        with self._lock(self.study):
+            run = self._latest(name, DATA_KIND)
+            return datasets.append(
+                self.backend,
+                self._ledger(self.study, LEDGERS[DATA_KIND]),
+                run.run_id,
+                name,
+                signal,
+                overlap=overlap,
+            )
+
     def get_data(
         self,
         name: Any = None,
@@ -1344,6 +1460,7 @@ class Orchestrator:
         property_uris: dict[str, str] | None = None,
         time_column: str | None = None,
         replace: bool = False,
+        overlap: Literal["keep", "replace", "error"] = "keep",
     ) -> access.StoredStreams:
         """Write raw data to the general store: a stream of ``source`` per column.
 
@@ -1374,17 +1491,22 @@ class Orchestrator:
                 stream a point of its own, which a later call can connect.
             time_column: A DataFrame's datetime column.
             replace: Keep exactly these samples in each stream, removing the
-                rest. Otherwise samples are added, and one at a stamp the
-                stream has replaces it.
+                rest. Otherwise samples are added.
+            overlap: At a stamp a stream already has: ``"keep"`` the stored
+                sample (the default: sending the same data again, as a live
+                driver does after a reconnect, adds nothing), ``"replace"``
+                it, or raise (``"error"``) and write nothing.
 
         Returns:
-            What was written, with each stream's reference URI.
+            What was written, with each stream's reference URI, and how many
+            samples were left out as already stored.
 
         Raises:
             StorageError: If the table can't be stored, a unit doesn't fit a
-                stream registered before, or ``labels`` or ``property_uris``
-                name a column the table doesn't have. ``replace`` on an
-                orchestrator with ``allow_delete=False``.
+                stream registered before, ``labels`` or ``property_uris`` name
+                a column the table doesn't have, or ``overlap="error"`` and a
+                stamp is stored. ``replace`` on an orchestrator with
+                ``allow_delete=False``.
 
         Example:
             >>> orch.store_streams(  # doctest: +SKIP
@@ -1404,7 +1526,50 @@ class Orchestrator:
             property_uris=property_uris,
             time_column=time_column,
             replace=replace,
+            overlap=overlap,
         )
+
+    def stream_end(self, source: str, stream: str) -> datetime | None:
+        """Return the time of the newest sample of ``source``'s ``stream``.
+
+        ``None`` if it has none. A driver feeding live data asks this when it
+        starts, to send only what came after.
+
+        Example:
+            >>> since = orch.stream_end("site_meter", "flow")  # doctest: +SKIP
+        """
+        return self.backend.stream_end(self.backend.stream_ref(source, stream))
+
+    def drop_stream_data(
+        self, source: str, before: Any, streams: list[str] | None = None
+    ) -> dict[str, int]:
+        """Delete samples older than ``before`` from ``source``'s streams.
+
+        For raw data past its use; the streams stay registered.
+
+        Args:
+            source: The datasource.
+            before: A datetime; samples strictly before it are deleted.
+            streams: Only these streams; every stream of ``source`` by default.
+
+        Returns:
+            ``{stream_name: samples deleted}``.
+
+        Raises:
+            StorageError: On an orchestrator with ``allow_delete=False``, or a
+                backend that can't (Acquirium).
+        """
+        self._check_delete("drop stream samples")
+        names = streams or [
+            self.backend.stream_info([ref])[ref]["stream_name"]
+            for ref in self.backend.stream_refs(source)
+        ]
+        return {
+            name: self.backend.drop_stream_rows(
+                self.backend.stream_ref(source, name), to_utc(before)
+            )
+            for name in names
+        }
 
     def streams(self, source: str) -> list[dict[str, Any]]:
         """Return every stream of ``source`` in the general store, by name.

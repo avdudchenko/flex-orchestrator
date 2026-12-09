@@ -38,6 +38,7 @@ opened and then keeps its index in memory. For a portable copy of a study, use
 import copy
 import hashlib
 import json
+import numbers
 import os
 import re
 import shutil
@@ -54,6 +55,7 @@ import polars as pl
 
 from flexorchestrator.backend.base import (
     FileValue,
+    Overlap,
     Record,
     Role,
     Row,
@@ -218,41 +220,75 @@ class FileBackend:
             variable = self.variable(entry.study, label)
             if variable is None:
                 raise StorageError(f"Variable {label!r} isn't declared.")
-            found = entry.records.get(label)
-            n = found["n"] if found else len(entry.records)
-            item: dict[str, Any] = {"label": label, "kind": variable.kind, "n": n}
-            target = self._run_dir(entry) / f"{n}.parquet"
-            if variable.kind == "timeseries":
-                rows = sorted(((to_utc(when), v) for when, v in value), key=_first)
-                if any(v is None for _, v in rows):
-                    raise StorageError(
-                        f"Timeseries {label!r} has a row without a value."
-                    )
-                _json([v for _, v in rows])
-                times, values = zip(*rows, strict=True) if rows else ((), ())
-                frame = pl.DataFrame(
-                    {"time": list(times), "value": list(values)},
-                    schema=_TIMESERIES,
-                    strict=False,
-                )
-                if frame["value"].null_count():
-                    raise StorageError(
-                        f"Timeseries {label!r} has a value that isn't a number."
-                    )
-                _atomic(target, frame.write_parquet)
-            elif variable.kind == "table":
-                if not isinstance(value, pl.DataFrame):
-                    raise StorageError(f"Table {label!r} records a polars DataFrame.")
-                _atomic(target, value.write_parquet)
-            elif variable.kind == "file":
-                if not isinstance(value, FileValue):
-                    raise StorageError(f"File {label!r} records a FileValue.")
-                item["name"] = value.name
-                _atomic(target.with_suffix(".bin"), lambda p: p.write_bytes(value.data))
-            else:
-                item["value"] = _json(value)
-            entry.records[label] = item
+            self._put(
+                entry, label, variable.kind, _checked(label, variable.kind, value)
+            )
             self._write_run(entry)
+
+    def extend_run(
+        self,
+        run_id: str,
+        values: Mapping[str, Any],
+        *,
+        drop: Mapping[str, Sequence[datetime]] | None = None,
+    ) -> None:
+        """Add to a run that succeeded (see ``StorageBackend.extend_run``).
+
+        Every value is checked before anything is written; each file is then
+        replaced whole, and ``run.json`` last.
+        """
+        drop = drop or {}
+        with self._lock:
+            entry = self._runs.get(run_id)
+            if entry is None or entry.run.status != "succeeded":
+                raise StorageError(
+                    f"Run {run_id!r} didn't succeed; it can't be extended."
+                )
+            folder = self._run_dir(entry)
+            ready: dict[str, tuple[VariableKind, Any]] = {}
+            for label in dict.fromkeys([*values, *drop]):
+                variable = self.variable(entry.study, label)
+                if variable is None:
+                    raise StorageError(f"Variable {label!r} isn't declared.")
+                if variable.kind != "timeseries":
+                    if label in values:
+                        ready[label] = (
+                            variable.kind,
+                            _checked(label, variable.kind, values[label]),
+                        )
+                    continue
+                before = entry.records.get(label)
+                rows = _read(folder, before).rows if before else []
+                gone = {to_utc(when) for when in drop.get(label, ())}
+                merged = {t: v for t, v in rows if t not in gone}
+                merged.update(_checked(label, "timeseries", values.get(label, [])))
+                ready[label] = ("timeseries", sorted(merged.items(), key=_first))
+            for label, (kind, value) in ready.items():
+                self._put(entry, label, kind, value)
+            self._write_run(entry)
+
+    def _put(self, entry: _Run, label: str, kind: VariableKind, value: Any) -> None:
+        """Write one checked value to the run's folder (not ``run.json``)."""
+        found = entry.records.get(label)
+        n = found["n"] if found else len(entry.records)
+        item: dict[str, Any] = {"label": label, "kind": kind, "n": n}
+        target = self._run_dir(entry) / f"{n}.parquet"
+        if kind == "timeseries":
+            times, values = zip(*value, strict=True) if value else ((), ())
+            frame = pl.DataFrame(
+                {"time": list(times), "value": list(values)},
+                schema=_TIMESERIES,
+                strict=False,
+            )
+            _atomic(target, frame.write_parquet)
+        elif kind == "table":
+            _atomic(target, value.write_parquet)
+        elif kind == "file":
+            item["name"] = value.name
+            _atomic(target.with_suffix(".bin"), lambda p: p.write_bytes(value.data))
+        else:
+            item["value"] = value
+        entry.records[label] = item
 
     def record_many(self, run_id: str, values: Mapping[str, Any]) -> None:
         """Record several values in a running run, in order (see :meth:`record`)."""
@@ -354,15 +390,28 @@ class FileBackend:
         rows: Mapping[str, Sequence[Row]],
         *,
         replace: bool = False,
-    ) -> int:
-        """Write samples to registered streams; return how many were written."""
+        overlap: Overlap = "keep",
+    ) -> dict[str, int]:
+        """Write samples to registered streams; return ``{stream_name: written}``."""
         with self._lock:
-            return self._general.write_stream_rows(source_id, rows, replace=replace)
+            return self._general.write_stream_rows(
+                source_id, rows, replace=replace, overlap=overlap
+            )
 
     def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:
         """Return a stream's samples between ``start`` and ``end``, oldest first."""
         with self._lock:
             return self._general.stream_rows(ref, start, end)
+
+    def stream_end(self, ref: str) -> datetime | None:
+        """Return the time of a stream's newest sample, or ``None``."""
+        with self._lock:
+            return self._general.stream_end(ref)
+
+    def drop_stream_rows(self, ref: str, before: datetime) -> int:
+        """Delete a stream's samples older than ``before``; return how many."""
+        with self._lock:
+            return self._general.drop_stream_rows(ref, before)
 
     def stream_info(self, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Return each stream's source, name, label, property and units."""
@@ -518,6 +567,36 @@ def _dirname(name: str) -> str:
 
 def _first(row: tuple[datetime, Any]) -> datetime:
     return row[0]
+
+
+def _checked(label: str, kind: VariableKind, value: Any) -> Any:
+    """Check a value against its kind; a timeseries comes back as sorted rows.
+
+    Raises:
+        StorageError: For a timeseries row without a number, a table that isn't
+            a polars DataFrame, a file that isn't a FileValue, or a value that
+            isn't JSON (NaN included).
+    """
+    if kind == "timeseries":
+        rows = sorted(((to_utc(when), v) for when, v in value), key=_first)
+        for _, v in rows:
+            if v is None:
+                raise StorageError(f"Timeseries {label!r} has a row without a value.")
+            if not isinstance(v, numbers.Real):
+                raise StorageError(
+                    f"Timeseries {label!r} has a value that isn't a number."
+                )
+        _json([v for _, v in rows])
+        return rows
+    if kind == "table":
+        if not isinstance(value, pl.DataFrame):
+            raise StorageError(f"Table {label!r} records a polars DataFrame.")
+        return value
+    if kind == "file":
+        if not isinstance(value, FileValue):
+            raise StorageError(f"File {label!r} records a FileValue.")
+        return value
+    return _json(value)
 
 
 def _json(value: Any) -> Any:

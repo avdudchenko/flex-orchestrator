@@ -46,4 +46,5 @@ dependencies:
       # orchestrator server stack (FastAPI/uvicorn already come with acquirium)
       - httpx
       # parallel execution uses ray, which already comes with acquirium
-      - -e .[dev]
+      # the Postgres backend's driver comes with the postgres extra
+      - -e .[dev,postgres]

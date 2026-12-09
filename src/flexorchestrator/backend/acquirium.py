@@ -20,8 +20,10 @@ from acquirium.ExperimentValues import artifact_entry, recording_entries
 from rdflib import URIRef
 
 from flexorchestrator.backend.base import (
+    OVERLAPS,
     STREAM_FIELDS,
     FileValue,
+    Overlap,
     Record,
     Role,
     Row,
@@ -33,6 +35,7 @@ from flexorchestrator.backend.base import (
     to_rows,
     to_utc,
 )
+from flexorchestrator.backend.streams import overlap_error
 from flexorchestrator.errors import StorageError
 
 QUDT_UNIT = "http://qudt.org/vocab/unit/"
@@ -192,6 +195,24 @@ class AcquiriumBackend:
         for batch in _batches(entries):
             _call(run.study.client.record_experiment_batch, run_id, batch)
 
+    def extend_run(
+        self,
+        run_id: str,
+        values: Mapping[str, Any],
+        *,
+        drop: Mapping[str, Sequence[datetime]] | None = None,
+    ) -> None:
+        """Refuse: an Acquirium run can't be written after it finished.
+
+        Raises:
+            StorageError: Always; re-store the dataset with ``replace=True``.
+        """
+        raise StorageError(
+            "Acquirium can't add to a finished run, so a dataset there can't be "
+            "appended to; store it again with replace=True, or use the files or "
+            "Postgres backend."
+        )
+
     def finish_run(self, run_id: str) -> None:
         """Mark a running run ``succeeded``."""
         _call(self._running(run_id).finish)
@@ -337,26 +358,71 @@ class AcquiriumBackend:
         rows: Mapping[str, Sequence[Row]],
         *,
         replace: bool = False,
-    ) -> int:
-        """Insert samples: one batch, or stream by stream to ``replace`` them."""
+        overlap: Overlap = "keep",
+    ) -> dict[str, int]:
+        """Insert samples: one batch, or stream by stream to ``replace`` them.
+
+        Acquirium's batch insert replaces a stored stamp, so ``"keep"`` and
+        ``"error"`` first read each stream's stored stamps in the new samples'
+        time range.
+        """
+        if overlap not in OVERLAPS:
+            raise ValueError(f"overlap must be one of {OVERLAPS}, not {overlap!r}.")
         plain = {
-            name: [(to_utc(when), float(value)) for when, value in samples]
+            name: dict((to_utc(when), float(value)) for when, value in samples)
             for name, samples in rows.items()
         }
-        if not replace:
-            found = _call(self.acquirium.insert_timeseries_batch, source_id, plain)
-            return int(found.get("rows_inserted", 0))
-        return sum(
-            int(
+        if replace:
+            for name, samples in plain.items():
                 _call(
                     self.acquirium.insert_timeseries,
                     source_id,
                     name,
-                    samples,
+                    list(samples.items()),
                     replace=True,
-                ).get("rows_inserted", 0)
+                )
+            return {name: len(samples) for name, samples in plain.items()}
+        if overlap != "replace":
+            held = {
+                name: {
+                    t
+                    for t, _ in self.stream_rows(
+                        self.stream_ref(source_id, name), min(samples), max(samples)
+                    )
+                }
+                for name, samples in plain.items()
+                if samples
+            }
+            shared = sorted(
+                t for name, ts in held.items() for t in ts & set(plain[name])
             )
-            for name, samples in plain.items()
+            if shared and overlap == "error":
+                raise overlap_error(source_id, len(shared), shared[0], shared[-1])
+            plain = {
+                name: {t: v for t, v in samples.items() if t not in held.get(name, ())}
+                for name, samples in plain.items()
+            }
+        batch = {
+            name: list(samples.items()) for name, samples in plain.items() if samples
+        }
+        if batch:
+            _call(self.acquirium.insert_timeseries_batch, source_id, batch)
+        return {name: len(samples) for name, samples in plain.items()}
+
+    def stream_end(self, ref: str) -> datetime | None:
+        """Return the time of a stream's newest sample, or ``None``."""
+        rows = self.stream_rows(ref)
+        return rows[-1][0] if rows else None
+
+    def drop_stream_rows(self, ref: str, before: datetime) -> int:
+        """Refuse: Acquirium's client can't delete part of a stream.
+
+        Raises:
+            StorageError: Always.
+        """
+        raise StorageError(
+            "Acquirium can't delete part of a stream; use the files or Postgres "
+            "backend to drop old samples."
         )
 
     def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:

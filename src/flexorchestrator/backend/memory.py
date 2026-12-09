@@ -19,6 +19,7 @@ import polars as pl
 
 from flexorchestrator.backend.base import (
     FileValue,
+    Overlap,
     Record,
     Role,
     Row,
@@ -151,23 +152,26 @@ class MemoryBackend:
         variable = self.variable(entry.study, label)
         if variable is None:
             raise StorageError(f"Variable {label!r} isn't declared.")
-        if variable.kind == "timeseries":
+        entry.records[label] = self._value(label, variable.kind, value)
+
+    def _value(self, label: str, kind: VariableKind, value: Any) -> Record:
+        """Check a value against its kind and return it as a Record."""
+        if kind == "timeseries":
             rows = sorted(((to_utc(when), v) for when, v in value), key=lambda r: r[0])
             if any(v is None for _, v in rows):
                 raise StorageError(f"Timeseries {label!r} has a row without a value.")
             self._check_json([v for _, v in rows])
-            entry.records[label] = Record(label, "timeseries", rows=rows)
-        elif variable.kind == "table":
+            return Record(label, "timeseries", rows=rows)
+        if kind == "table":
             if not isinstance(value, pl.DataFrame):
                 raise StorageError(f"Table {label!r} records a polars DataFrame.")
-            entry.records[label] = Record(label, "table", value.clone())
-        elif variable.kind == "file":
+            return Record(label, "table", value.clone())
+        if kind == "file":
             if not isinstance(value, FileValue):
                 raise StorageError(f"File {label!r} records a FileValue.")
-            entry.records[label] = Record(label, "file", value)
-        else:
-            self._check_json(value)
-            entry.records[label] = Record(label, variable.kind, copy.deepcopy(value))
+            return Record(label, "file", value)
+        self._check_json(value)
+        return Record(label, kind, copy.deepcopy(value))
 
     def record_many(self, run_id: str, values: Mapping[str, Any]) -> None:
         """Record several values in a running run, in order (see :meth:`record`)."""
@@ -177,6 +181,35 @@ class MemoryBackend:
                 raise StorageError(f"Variable {label!r} isn't declared.")
         for label, value in values.items():
             self.record(run_id, label, value)
+
+    def extend_run(
+        self,
+        run_id: str,
+        values: Mapping[str, Any],
+        *,
+        drop: Mapping[str, Sequence[datetime]] | None = None,
+    ) -> None:
+        """Add to a run that succeeded (see ``StorageBackend.extend_run``)."""
+        entry = self._runs.get(run_id)
+        if entry is None or entry.run.status != "succeeded":
+            raise StorageError(f"Run {run_id!r} didn't succeed; it can't be extended.")
+        drop = drop or {}
+        found: dict[str, Record] = {}
+        for label in dict.fromkeys([*values, *drop]):
+            variable = self.variable(entry.study, label)
+            if variable is None:
+                raise StorageError(f"Variable {label!r} isn't declared.")
+            if variable.kind != "timeseries":
+                if label in values:
+                    found[label] = self._value(label, variable.kind, values[label])
+                continue
+            before = entry.records.get(label)
+            gone = {to_utc(when) for when in drop.get(label, ())}
+            merged = {t: v for t, v in (before.rows if before else []) if t not in gone}
+            added = self._value(label, "timeseries", values.get(label, []))
+            merged.update(added.rows)
+            found[label] = Record(label, "timeseries", rows=sorted(merged.items()))
+        entry.records.update(found)
 
     def finish_run(self, run_id: str) -> None:
         """Mark a running run ``succeeded``."""
@@ -256,13 +289,24 @@ class MemoryBackend:
         rows: Mapping[str, Sequence[Row]],
         *,
         replace: bool = False,
-    ) -> int:
-        """Write samples to registered streams; return how many were written."""
-        return self._general.write_stream_rows(source_id, rows, replace=replace)
+        overlap: Overlap = "keep",
+    ) -> dict[str, int]:
+        """Write samples to registered streams; return ``{stream_name: written}``."""
+        return self._general.write_stream_rows(
+            source_id, rows, replace=replace, overlap=overlap
+        )
 
     def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:
         """Return a stream's samples between ``start`` and ``end``, oldest first."""
         return self._general.stream_rows(ref, start, end)
+
+    def stream_end(self, ref: str) -> datetime | None:
+        """Return the time of a stream's newest sample, or ``None``."""
+        return self._general.stream_end(ref)
+
+    def drop_stream_rows(self, ref: str, before: datetime) -> int:
+        """Delete a stream's samples older than ``before``; return how many."""
+        return self._general.drop_stream_rows(ref, before)
 
     def stream_info(self, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Return each stream's source, name, label, property and units."""

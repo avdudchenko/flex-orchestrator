@@ -19,11 +19,17 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import polars as pl
 
-from flexorchestrator.backend.base import STREAM_FIELDS, Row, to_utc
+from flexorchestrator.backend.base import (
+    OVERLAPS,
+    STREAM_FIELDS,
+    Overlap,
+    Row,
+    to_utc,
+)
 from flexorchestrator.errors import StorageError
 
 PREFIX = "urn:flexorch:stream:"
@@ -71,7 +77,7 @@ class LocalStreams:
 
     def stream_ref(self, source_id: str, stream_name: str) -> str:
         """Return ``urn:flexorch:stream:<source_id>/<stream_name>`` (each quoted)."""
-        return f"{PREFIX}{quote(source_id, safe='')}/{quote(stream_name, safe='')}"
+        return local_ref(source_id, stream_name)
 
     def register_streams(
         self, source_id: str, streams: Sequence[Mapping[str, Any]]
@@ -115,31 +121,71 @@ class LocalStreams:
         rows: Mapping[str, Sequence[Row]],
         *,
         replace: bool = False,
-    ) -> int:
+        overlap: Overlap = "keep",
+    ) -> dict[str, int]:
         """Write samples (see ``StreamStore.write_stream_rows``).
 
         Raises:
-            StorageError: If a stream isn't registered or a sample isn't a number.
+            StorageError: If a stream isn't registered, a sample isn't a number,
+                or ``overlap="error"`` and a stamp is already stored; then
+                nothing is written.
         """
-        written: dict[str, dict[datetime, float]] = {}
+        if overlap not in OVERLAPS:
+            raise ValueError(f"overlap must be one of {OVERLAPS}, not {overlap!r}.")
+        incoming: dict[str, dict[datetime, float]] = {}
         for name, samples in rows.items():
             ref = self.stream_ref(source_id, name)
             if ref not in self._streams:
                 raise StorageError(
                     f"Stream {name!r} of source {source_id!r} isn't registered."
                 )
-            new = {}
+            incoming[name] = {}
             for when, value in samples:
                 if not isinstance(value, int | float) or value != value:
                     raise StorageError(
                         f"Stream {name!r} has a sample that isn't a number: {value!r}."
                     )
-                new[to_utc(when)] = float(value)
-            written[ref] = new if replace else {**self._rows[ref], **new}
-        for ref, samples in written.items():
-            self._rows[ref] = samples
+                incoming[name][to_utc(when)] = float(value)
+        if overlap == "error" and not replace:
+            shared = sorted(
+                t
+                for name, new in incoming.items()
+                for t in new
+                if t in self._rows[self.stream_ref(source_id, name)]
+            )
+            if shared:
+                raise overlap_error(source_id, len(shared), shared[0], shared[-1])
+        written: dict[str, int] = {}
+        for name, new in incoming.items():
+            ref = self.stream_ref(source_id, name)
+            held = self._rows[ref]
+            if replace:
+                self._rows[ref] = dict(new)
+                written[name] = len(new)
+            elif overlap == "keep":
+                fresh = {t: v for t, v in new.items() if t not in held}
+                self._rows[ref] = {**held, **fresh}
+                written[name] = len(fresh)
+            else:
+                self._rows[ref] = {**held, **new}
+                written[name] = len(new)
             self._save_rows(ref)
-        return sum(len(samples) for samples in rows.values())
+        return written
+
+    def stream_end(self, ref: str) -> datetime | None:
+        """Return the time of the stream's newest sample, or ``None``."""
+        return max(self._rows.get(ref) or {}, default=None)
+
+    def drop_stream_rows(self, ref: str, before: datetime) -> int:
+        """Delete the stream's samples older than ``before``; return how many."""
+        cut = to_utc(before)
+        held = self._rows.get(ref) or {}
+        kept = {t: v for t, v in held.items() if t >= cut}
+        if len(kept) == len(held):
+            return 0
+        self._rows[ref] = kept
+        self._save_rows(ref)
+        return len(held) - len(kept)
 
     def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:
         """Return a stream's samples between ``start`` and ``end``, oldest first."""
@@ -205,6 +251,42 @@ class LocalStreams:
             schema=_SAMPLES,
         )
         self._atomic(self._path / f"{_digest(ref)}.parquet", frame.write_parquet)
+
+
+def overlap_error(source_id: str, count: int, first: Any, last: Any) -> StorageError:
+    """The error a stream write with ``overlap="error"`` raises at stored stamps."""
+    return StorageError(
+        f"{count} sample(s) of source {source_id!r} are already stored, from "
+        f"{first.isoformat()} to {last.isoformat()}; nothing was written. Pass "
+        "overlap='keep' or 'replace'."
+    )
+
+
+def local_ref(source_id: str, stream_name: str) -> str:
+    """Return a stream's reference URI: ``urn:flexorch:stream:<source>/<name>``.
+
+    Both names are percent-quoted, so either may hold ``/``.
+
+    Example:
+        >>> local_ref("plant 1", "FT/101")
+        'urn:flexorch:stream:plant%201/FT%2F101'
+    """
+    return f"{PREFIX}{quote(source_id, safe='')}/{quote(stream_name, safe='')}"
+
+
+def parse_ref(ref: str) -> tuple[str, str] | None:
+    """Return ``(source_id, stream_name)`` of a :func:`local_ref`, or ``None``.
+
+    Example:
+        >>> parse_ref("urn:flexorch:stream:plant%201/FT%2F101")
+        ('plant 1', 'FT/101')
+        >>> parse_ref("http://example.org/x") is None
+        True
+    """
+    if not ref.startswith(PREFIX) or ref.count("/") != 1:
+        return None
+    source, name = ref[len(PREFIX) :].split("/")
+    return unquote(source), unquote(name)
 
 
 def _units(info: Mapping[str, Any]) -> tuple[Any, Any]:

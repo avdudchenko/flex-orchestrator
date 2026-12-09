@@ -3,6 +3,36 @@
 ## Unreleased
 
 ### Added
+- A Postgres backend of our own, `PostgresBackend` (the `postgres` extra, on
+  psycopg): `Orchestrator(postgres="postgresql://flexorch@host/flexorch")`,
+  `--postgres URL` on the command line, or `FLEXORCH_POSTGRES_URL` for the
+  whole process. It keeps studies, datasets and the general store in plain
+  tables, one schema per store (`schema=`, `flexorch` by default). On
+  TimescaleDB the general store's samples are a hypertable, and
+  `compress_after=` turns on native compression (Timescale License, so it's
+  off by default). Plain PostgreSQL works too. The login comes from
+  `FLEXORCH_DB_*` or libpq, never from code; a URL with a password is
+  refused.
+- `flex-orch postgres start | status | stop | delete --yes` runs a local
+  TimescaleDB with Docker Compose, from a pinned image, listening on
+  `127.0.0.1`, with its data in a Docker volume (`flexorchestrator.pg_service`).
+- `orch.append_data(name, df, overlap=)` adds rows to a stored dataset: new
+  readings from a logging drive, or a backfill. A column left out is a gap;
+  flags, stream metadata and history carry over, and the manifest records each
+  append. `StoredData` reports `appended`, `replaced` and `skipped` rows.
+  Acquirium can't add to a stored run, so there it raises.
+- `overlap=` on `store_streams` and `append_data` says what happens at a
+  timestamp that's already stored: `"keep"` the stored value (the default, so
+  sending the same data again adds nothing), `"replace"` it, or `"error"` and
+  write nothing. `StoredStreams.skipped` counts what was left out.
+- For live drivers: `orch.stream_end(source, stream)` gives a stream's newest
+  sample time, and `orch.drop_stream_data(source, before)` deletes older raw
+  samples while keeping the streams (not on Acquirium).
+- The backend contract gains `extend_run`, `stream_end` and
+  `drop_stream_rows`; `write_stream_rows` takes `overlap=` and returns the
+  samples written per stream. A `postgres` test tier runs every backend test
+  on a compose server the test session starts, and CI runs it on TimescaleDB
+  and plain PostgreSQL.
 - One way to put data in the store and read it back, as a flex-signal
   `SignalFrame` by default. `store_streams(source, data, units, labels=,
   property_uris=, replace=)` writes raw data to the general store, a stream
@@ -149,6 +179,12 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
+- `Orchestrator()` with no arguments now keeps studies in a folder on disk,
+  `.flexorch/files` (a `FileBackend`), instead of starting a managed
+  Acquirium. Pass `data_dir=".flexorch"` (`--data-dir .flexorch`) for the
+  Acquirium.
+- `store_streams` no longer overwrites a sample already stored at the same
+  timestamp; pass `overlap="replace"` for that.
 - Storing a dataset, a result, fitted parameters or a spec now records the
   whole run in one call. The new `backend.record_many(run_id, values)`
   checks every label first; on Acquirium it sends one

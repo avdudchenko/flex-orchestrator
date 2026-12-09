@@ -39,6 +39,7 @@ import math
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
@@ -46,7 +47,14 @@ import pandas as pd
 from flexsignal import SignalFrame
 from flexsignal.core.flags import FLAG_DTYPE, Flag
 
-from flexorchestrator.backend.base import StorageBackend, align, recording, to_rows
+from flexorchestrator.backend.base import (
+    OVERLAPS,
+    Overlap,
+    StorageBackend,
+    align,
+    recording,
+    to_rows,
+)
 from flexorchestrator.errors import StorageError, UnitError
 from flexorchestrator.export.units import UnitMapper, local_name, stored_unit
 from flexorchestrator.signals import FLAGS_SUFFIX, reraised
@@ -64,10 +72,14 @@ class StoredData:
         name: The dataset's name.
         run_id: The backend run.
         columns: The column names, in order.
-        rows: The number of rows.
+        rows: The number of rows (after an append, the dataset's total).
         units: ``{column: QUDT key or None}``.
         flags: The columns whose quality flags were stored.
         source_units: ``{column: unit as written, or None}``.
+        appended: How many new rows an append added (0 for a store).
+        replaced: How many stored rows an append replaced (``overlap="replace"``).
+        skipped: How many rows an append left out because they were already
+            stored (``overlap="keep"``).
     """
 
     name: str
@@ -77,6 +89,9 @@ class StoredData:
     units: dict[str, str | None]
     flags: list[str]
     source_units: dict[str, str | None] = field(default_factory=dict)
+    appended: int = 0
+    replaced: int = 0
+    skipped: int = 0
 
 
 def column_label(name: str, column: str) -> str:
@@ -219,6 +234,214 @@ def store(
         flagged,
         {column: units.get(column) for column in columns},
     )
+
+
+def append(
+    backend: StorageBackend,
+    study: str,
+    run_id: str,
+    name: str,
+    signal: SignalFrame,
+    *,
+    overlap: Overlap = "keep",
+) -> StoredData:
+    """Add rows to a stored dataset, in its run.
+
+    Overlap is a row whose timestamp the dataset already has; rows before,
+    after or between the stored ones are simply added. At an overlapping row:
+
+    - ``"keep"`` (the default) keeps the stored row and leaves the new one
+      out, so appending the same data again changes nothing;
+    - ``"replace"`` writes the new row's values and flags over the stored
+      ones, for the columns the new frame has (a NaN there becomes a gap);
+    - ``"error"`` raises, and nothing is written.
+
+    Args:
+        backend: The store.
+        study: The ``<s>::data`` study.
+        run_id: The dataset's run.
+        name: The dataset's name.
+        signal: The rows to add: some or all of the dataset's columns. A
+            column it doesn't have is a gap at its new rows.
+        overlap: What to do at a timestamp the dataset has.
+
+    Returns:
+        The dataset after the append, with how many rows were added, replaced
+        and skipped.
+
+    Raises:
+        StorageError: If ``signal`` has a column the dataset doesn't, a unit or
+            stream metadata other than the stored one, or (``"error"``) a
+            stored timestamp; or the backend can't extend a run (Acquirium).
+    """
+    if overlap not in OVERLAPS:
+        raise ValueError(f"overlap must be one of {OVERLAPS}, not {overlap!r}.")
+    [manifest] = backend.records(study, run_id, labels=[MANIFEST])
+    info = manifest.value
+    stored = info["columns"]
+    extra = [c for c in signal.columns if c not in stored]
+    if extra:
+        raise StorageError(
+            f"Dataset {name!r} has no column {extra[0]!r} (it has {stored}); "
+            "store it again with replace=True to add a column."
+        )
+    keys, texts = info.get("units", {}), info.get("source_units", {})
+    streams = (info.get("signal") or {}).get("streams") or {}
+    meta = _merged_meta(name, signal, streams, keys, texts)
+    new = list(signal.index.to_pydatetime())
+    start = datetime.fromisoformat(info["start"])
+    end = datetime.fromisoformat(info["end"])
+    shared: set[datetime] = set()
+    if new and min(new) <= end and max(new) >= start:
+        # Only an append into the stored range needs the stored stamps.
+        held = read(backend, study, run_id, name, None)
+        shared = set(held.index.to_pydatetime()) & set(new)
+    if shared and overlap == "error":
+        first, last = min(shared), max(shared)
+        raise StorageError(
+            f"{len(shared)} row(s) of dataset {name!r} are already stored, from "
+            f"{first.isoformat()} to {last.isoformat()}; nothing was written. "
+            "Pass overlap='keep' or 'replace'."
+        )
+    skipped = 0
+    if shared and overlap == "keep":
+        mask = ~signal.index.isin(list(shared))
+        skipped = int((~mask).sum())
+        signal = SignalFrame(
+            signal.values.loc[mask],
+            signal.flags.loc[mask],
+            signal.meta,
+            signal.history,
+        )
+        new = list(signal.index.to_pydatetime())
+        shared = set()
+    added = [t for t in new if t not in shared]
+    values: dict[str, Any] = {}
+    drop: dict[str, list[datetime]] = {}
+    flagged = list(info.get("flags", []))
+    if len(signal):
+        timestamps = new
+        flag_rows = _flag_rows(signal)
+        for column in signal.columns:
+            series = signal.values[column]
+            values[column_label(name, column)] = to_rows(
+                timestamps, [None if math.isnan(v) else float(v) for v in series]
+            )
+            gaps = [t for t, v in zip(timestamps, series, strict=True) if math.isnan(v)]
+            replaced_gaps = [t for t in gaps if t in shared]
+            if replaced_gaps:
+                drop[column_label(name, column)] = replaced_gaps
+            if shared and column in flagged:
+                drop[flags_label(name, column)] = sorted(shared)
+            rows = flag_rows.get(column)
+            if rows is not None:
+                bits = [float(b) for b in signal.flags[column].to_numpy()[rows]]
+                values[flags_label(name, column)] = to_rows(
+                    [timestamps[i] for i in rows], bits
+                )
+        # A column the new rows don't have is a gap there: its flag row keeps
+        # the row's timestamp when that column is read on its own.
+        fresh = sorted(set(added))
+        for column in stored:
+            if column not in signal.columns and fresh:
+                values[flags_label(name, column)] = to_rows(
+                    fresh, [float(Flag.MISSING)] * len(fresh)
+                )
+    newly_flagged = [
+        c for c in stored if c not in flagged and flags_label(name, c) in values
+    ]
+    for column in newly_flagged:
+        backend.declare(
+            study,
+            flags_label(name, column),
+            role="input",
+            kind="timeseries",
+            metadata={"dataset": name, "column": column, "flags": True},
+        )
+    flagged = [c for c in stored if c in flagged or c in newly_flagged]
+    history = list((info.get("signal") or {}).get("history") or [])
+    if added or shared:
+        history.append(
+            {
+                "step": "append",
+                "rows": len(added),
+                "replaced": len(shared),
+                "start": min(new).isoformat(),
+                "end": max(new).isoformat(),
+                "overlap": overlap,
+                "at": datetime.now(UTC).isoformat(),
+            }
+        )
+    history.extend(h for h in signal.history if h not in history)
+    if added:
+        start = min(start, min(added))
+        end = max(end, max(added))
+    info = {
+        **info,
+        "rows": info["rows"] + len(added),
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "flags": flagged,
+        "signal": {"streams": meta, "history": history},
+    }
+    try:
+        json.dumps(history)
+    except (TypeError, ValueError) as exc:
+        raise StorageError(
+            f"Dataset {name!r}'s new history isn't JSON ({exc})."
+        ) from None
+    values[MANIFEST] = info
+    backend.extend_run(run_id, values, drop=drop)
+    return StoredData(
+        name,
+        run_id,
+        list(stored),
+        info["rows"],
+        dict(keys),
+        flagged,
+        {c: texts.get(c) for c in stored},
+        appended=len(added),
+        replaced=len(shared),
+        skipped=skipped,
+    )
+
+
+def _merged_meta(
+    name: str,
+    signal: SignalFrame,
+    streams: Mapping[str, Any],
+    keys: Mapping[str, str | None],
+    texts: Mapping[str, str | None],
+) -> dict[str, Any]:
+    """Return the stored stream metadata, filled in from the new frame's.
+
+    A field both have must agree; units must be the stored unit, as written
+    or as read back.
+
+    Raises:
+        StorageError: For a unit or field that differs.
+    """
+    merged = {c: dict(m) for c, m in streams.items()}
+    for column in signal.columns:
+        item = signal.meta[column].model_dump()
+        unit = item.pop("units")
+        allowed = {texts.get(column), stored_unit(keys.get(column), texts.get(column))}
+        if unit is not None and unit not in allowed:
+            raise StorageError(
+                f"Column {column!r} of dataset {name!r} is stored in "
+                f"{texts.get(column)!r}, not {unit!r}; convert it first."
+            )
+        before = merged.setdefault(column, {})
+        for key, value in item.items():
+            if value is None:
+                continue
+            if before.get(key) not in (None, value):
+                raise StorageError(
+                    f"Column {column!r} of dataset {name!r} has {key} "
+                    f"{before[key]!r}, not {value!r}."
+                )
+            before[key] = value
+    return merged
 
 
 def _flag_rows(signal: SignalFrame) -> dict[str, np.ndarray]:
