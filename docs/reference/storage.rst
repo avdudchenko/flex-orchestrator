@@ -14,6 +14,10 @@ Backends
 
 .. autodata:: flexorchestrator.backend.base.Row
 
+.. autodata:: flexorchestrator.backend.base.STREAM_FIELDS
+
+.. autodata:: flexorchestrator.backend.acquirium.BATCH_SAMPLES
+
 .. autoclass:: flexorchestrator.backend.base.StreamStore
 
 .. automodule:: flexorchestrator.backend.streams

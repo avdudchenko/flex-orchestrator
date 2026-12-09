@@ -90,7 +90,7 @@ class Selected:
 
     @property
     def timestamp(self) -> TimestampMark:
-        """What the stamps mark: the first stream's mark, ``end`` if none."""
+        """The first stream's timestamp mark (what its stamps mark), ``end`` if none."""
         marks = [m.timestamp for m in self.signal.meta.values() if m.timestamp]
         return marks[0] if marks else DEFAULT_TIMESTAMP
 

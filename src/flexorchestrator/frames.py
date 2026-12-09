@@ -3,7 +3,7 @@
 The orchestrator works on plain columns: a list of UTC timestamps and one list
 of values per column. This module turns a DataFrame of either kind into that,
 and back. Data comes out as a flex-signal ``SignalFrame`` by default
-(``"signal"``); :mod:`flexorchestrator.signals` converts datasets.
+(``"signal"``); ``flexorchestrator.signals`` converts datasets.
 """
 
 import math

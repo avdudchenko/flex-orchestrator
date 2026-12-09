@@ -40,8 +40,9 @@ from flexorchestrator.errors import StorageError
 
 QUDT_UNIT = "http://qudt.org/vocab/unit/"
 BATCH_SAMPLES = 250_000
-"""int: The most timeseries samples :meth:`AcquiriumBackend.record_many` sends
-in one request (a single variable with more goes alone)."""
+"""int: The most timeseries samples
+:meth:`~flexorchestrator.backend.AcquiriumBackend.record_many` sends in one
+request (a single variable with more goes alone)."""
 SOURCE_UNIT = "urn:flexorch:sourceUnit"
 """str: The predicate a stream's ``source_unit`` is written with, on its reference."""
 _EPOCH = datetime.min.replace(tzinfo=UTC)
@@ -167,7 +168,8 @@ class AcquiriumBackend:
         Each request is a graph update on the server, whose cost grows with
         the store, so one request per value made a wide dataset slow. Values
         are sent together, a request at a time of up to
-        :data:`BATCH_SAMPLES` samples; one variable's samples are never split.
+        :data:`~flexorchestrator.backend.acquirium.BATCH_SAMPLES` samples; one
+        variable's samples are never split.
 
         Raises:
             StorageError: If the run isn't running here, a label isn't

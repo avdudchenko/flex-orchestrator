@@ -2,7 +2,7 @@
 
 Both Postgres stores use these: an Acquirium on Postgres
 (:mod:`flexorchestrator.connection`) and the Postgres backend
-(:mod:`flexorchestrator.backend.postgres`). This module imports neither, so
+(:class:`~flexorchestrator.backend.PostgresBackend`). This module imports neither, so
 the Postgres backend doesn't pull in Acquirium.
 """
 

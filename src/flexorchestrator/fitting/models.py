@@ -51,7 +51,7 @@ class Selector(_Strict):
     """Where one or more columns of stored data come from.
 
     :meth:`~flexorchestrator.Orchestrator.get_data` reads one, and so do fits
-    and model inputs. Exactly one of these keys (:data:`KINDS`) is set:
+    and model inputs. Exactly one of these keys (``KINDS``) is set:
 
     - ``dataset`` (with optional ``study`` and ``columns``): a dataset of this
       study, or of another study in the same store;
@@ -143,7 +143,7 @@ class Selector(_Strict):
 
     @property
     def kind(self) -> str:
-        """Which of :data:`KINDS` the selector reads."""
+        """Which of ``KINDS`` the selector reads."""
         return next(key for key in KINDS if getattr(self, key) is not None)
 
 

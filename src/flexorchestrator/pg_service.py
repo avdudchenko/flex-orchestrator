@@ -33,7 +33,7 @@ from flexorchestrator.credentials import DBCredentials, credentials_from_env
 from flexorchestrator.errors import StorageError
 
 COMPOSE_FILE = Path(__file__).with_name("postgres-compose.yml")
-"""Path: The compose file every server runs."""
+"""pathlib.Path: The compose file every server runs."""
 USER = "flexorch"
 """str: The server's role."""
 DATABASE = "flexorch"

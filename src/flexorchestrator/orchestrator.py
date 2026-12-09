@@ -1281,8 +1281,8 @@ class Orchestrator:
             overlap: ``"keep"``, ``"replace"`` or ``"error"``.
 
         Returns:
-            The dataset after the append: its row count, and how many rows
-            were appended, replaced and skipped.
+            The dataset after the append, with its row count and how many
+            rows were appended, replaced and skipped.
 
         Raises:
             TagNotFoundError: If there's no dataset ``name``.
@@ -1372,7 +1372,7 @@ class Orchestrator:
                 orchestrator's default (``"signal"``) if omitted.
 
         Returns:
-            A flex-signal SignalFrame: a dataset with the quality flags, stream
+            A flex-signal SignalFrame. A dataset comes with the quality flags, stream
             metadata and history it was stored with; streams and results with
             ``MISSING`` flags at their gaps. Each stream carries its unit, where
             it came from (``source``) and, for a general-store stream, its label
