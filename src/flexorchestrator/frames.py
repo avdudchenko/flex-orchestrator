@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 import polars as pl
 from flexsignal import SignalFrame
@@ -76,6 +77,104 @@ def to_columns(
         name: [_number(name, value) for value in values]
         for name, values in columns.items()
     }
+
+
+def to_arrays(
+    df: Any, time_column: str | None = None
+) -> tuple[pd.DatetimeIndex, dict[str, np.ndarray]]:
+    """Split a DataFrame into a UTC index and float columns, by array.
+
+    The same as :func:`to_columns`, with the same checks and errors, without a
+    Python object per value: a numeric column converts as a whole, and only a
+    column of Python objects is checked value by value.
+
+    Returns:
+        ``(index, {column: values})``, the values ``float64`` with NaN where
+        one is missing.
+
+    Raises:
+        StorageError: As :func:`to_columns`.
+    """
+    if frame_kind(df) == "pandas":
+        index, columns = _pandas_arrays(df, time_column)
+    else:
+        index, columns = _polars_arrays(df, time_column)
+    if index.has_duplicates:
+        raise StorageError("The time column has repeated timestamps.")
+    out = {}
+    for name, (values, numeric) in columns.items():
+        if not numeric:
+            numbers = [_number(name, value) for value in values]
+            values = np.array(
+                [math.nan if v is None else v for v in numbers], dtype="float64"
+            )
+        elif np.isinf(values).any():
+            raise StorageError(f"Column {name!r} holds an infinite value.")
+        out[name] = values
+    return index, out
+
+
+def _utc_index(times: Any) -> pd.DatetimeIndex:
+    index = pd.DatetimeIndex(times).rename(None)
+    return index.tz_localize("UTC") if index.tz is None else index.tz_convert("UTC")
+
+
+def _pandas_arrays(df: Any, time_column: str | None) -> tuple[Any, dict]:
+    if time_column is None:
+        if not isinstance(df.index, pd.DatetimeIndex):
+            raise StorageError(
+                "A pandas DataFrame needs a DatetimeIndex, or time_column= naming "
+                "its datetime column."
+            )
+        times, values = df.index, df
+    else:
+        _need(time_column, df.columns)
+        if pd.api.types.is_numeric_dtype(df[time_column]):
+            # pandas would read numbers as nanoseconds since 1970.
+            raise StorageError(f"Time column {time_column!r} isn't a datetime column.")
+        times = df[time_column]
+        values = df.drop(columns=[time_column])
+    columns = {}
+    for name in values.columns:
+        column = values[name]
+        numeric = pd.api.types.is_numeric_dtype(
+            column
+        ) and not pd.api.types.is_bool_dtype(column)
+        columns[str(name)] = (
+            (column.to_numpy(dtype="float64", na_value=np.nan), True)
+            if numeric
+            else (column.tolist(), False)
+        )
+    return _utc_index(times), columns
+
+
+def _polars_arrays(df: Any, time_column: str | None) -> tuple[Any, dict]:
+    if time_column is None:
+        found = [n for n, t in df.schema.items() if isinstance(t, pl.Datetime)]
+        if len(found) != 1:
+            raise StorageError(
+                f"A polars DataFrame needs time_column= naming its datetime column "
+                f"(found {len(found)} datetime columns)."
+            )
+        time_column = found[0]
+    _need(time_column, df.columns)
+    if not isinstance(df.schema[time_column], pl.Datetime):
+        raise StorageError(f"Time column {time_column!r} isn't a datetime column.")
+    times = df[time_column]
+    if times.dtype.time_zone is not None:
+        times = times.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+    index = pd.DatetimeIndex(times.cast(pl.Datetime("us")).to_numpy())
+    columns = {}
+    for name in df.columns:
+        if name == time_column:
+            continue
+        column = df[name]
+        if column.dtype.is_numeric():
+            values = column.cast(pl.Float64).fill_null(np.nan).to_numpy()
+            columns[name] = (values, True)
+        else:
+            columns[name] = (column.to_list(), False)
+    return index.tz_localize("UTC").rename(None), columns
 
 
 def from_columns(

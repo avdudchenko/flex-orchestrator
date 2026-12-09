@@ -29,9 +29,14 @@ from flexorchestrator.backend.base import (
     Row,
     Run,
     RunStatus,
+    Series,
     Variable,
     VariableKind,
+    checked_series,
+    is_series,
+    polars_series,
     qudt_key,
+    series_to_rows,
     to_rows,
     to_utc,
 )
@@ -184,6 +189,8 @@ class AcquiriumBackend:
                 raise StorageError(f"Variable {label!r} isn't declared.")
             if variable.kind == "table" and not isinstance(value, pl.DataFrame):
                 raise StorageError(f"Table {label!r} records a polars DataFrame.")
+            if variable.kind == "timeseries" and is_series(value):
+                value = series_to_rows(checked_series(label, value))
             if variable.kind == "file":
                 if not isinstance(value, FileValue):
                     raise StorageError(f"File {label!r} records a FileValue.")
@@ -285,12 +292,7 @@ class AcquiriumBackend:
                 continue
             if variable.kind == "timeseries":
                 frame = _call(handle.client.timeseries_df, observation.stream_uri)
-                rows = [
-                    (to_utc(when), value)
-                    for when, value in zip(
-                        frame["ts"].to_list(), frame["value"].to_list(), strict=True
-                    )
-                ]
+                rows = series_to_rows(polars_series(frame["ts"], frame["value"]))
                 found.append(Record(variable.label, "timeseries", rows=rows))
             elif variable.kind == "table":
                 frame = _call(observation.dataframe)
@@ -304,6 +306,26 @@ class AcquiriumBackend:
                 )
             else:
                 found.append(Record(variable.label, variable.kind, observation.value))
+        return found
+
+    def series(
+        self, study: str, run_id: str, labels: Sequence[str]
+    ) -> dict[str, Series]:
+        """Return a run's timeseries ``labels`` as arrays (see ``Series``).
+
+        Each stream is fetched as a polars frame and kept as arrays.
+        """
+        handle = self._study(study)
+        try:
+            run = handle.experiments.get(run_id)
+        except (KeyError, requests.HTTPError) as exc:
+            raise StorageError(f"Study {study!r} has no run {run_id!r}.") from exc
+        wanted, found = set(labels), {}
+        for observation in _call(run.observations().all):
+            variable = observation.variable
+            if variable.label in wanted and variable.kind == "timeseries":
+                frame = _call(handle.client.timeseries_df, observation.stream_uri)
+                found[variable.label] = polars_series(frame["ts"], frame["value"])
         return found
 
     # The general store: streams outside the experiment ledger.

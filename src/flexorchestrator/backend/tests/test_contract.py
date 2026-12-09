@@ -125,6 +125,81 @@ def test_record_many_records_every_label_in_one_call(backend, study):
     assert records["outcome"].value == {"status": "ok"}
 
 
+def test_series_are_the_records_as_arrays(backend, study):
+    """``series`` gives a timeseries' samples as arrays, the same as records."""
+    import numpy as np
+
+    from flexorchestrator.backend.base import rows_to_series
+
+    backend.declare(study, "a", role="output", kind="timeseries")
+    backend.declare(study, "b", role="output", kind="timeseries")
+    backend.declare(study, "x", role="output", kind="scalar")
+    run_id = backend.start_run(study, {})
+    aware = [datetime(2025, 7, 8, 2, tzinfo=timezone(timedelta(hours=2)))]
+    backend.record_many(
+        run_id,
+        {
+            "a": list(zip(hours(4), [1.0, -2.5, 3.0, 1e-9], strict=True)),
+            "b": list(zip(aware, [7.0], strict=True)),
+            "x": 1.0,
+        },
+    )
+    backend.finish_run(run_id)
+    found = backend.series(study, run_id, ["a", "b", "x", "never"])
+    assert sorted(found) == ["a", "b"]
+    records = {r.label: r for r in backend.records(study, run_id, ["a", "b"])}
+    for label, (stamps, values) in found.items():
+        want_stamps, want_values = rows_to_series(records[label].rows)
+        assert stamps.dtype == np.dtype("datetime64[us]")
+        assert values.dtype == np.dtype("float64")
+        assert stamps.tolist() == want_stamps.tolist()
+        assert values.tolist() == want_values.tolist()
+    # The aware stamp is stored, and read, in UTC.
+    assert str(found["b"][0][0]) == "2025-07-08T00:00:00.000000"
+    with pytest.raises(StorageError):
+        backend.series(study, "no-such-run", ["a"])
+
+
+def test_a_timeseries_can_be_recorded_as_arrays(backend, study):
+    """A Series of two arrays records the same samples as rows do."""
+    import numpy as np
+
+    backend.declare(study, "rows", role="output", kind="timeseries")
+    backend.declare(study, "arrays", role="output", kind="timeseries")
+    run_id = backend.start_run(study, {})
+    when = hours(4)
+    stamps = np.array(when, dtype="datetime64[us]")
+    backend.record_many(
+        run_id,
+        {
+            "rows": list(zip(when, [1.0, 2.0, 3.0, 4.0], strict=True)),
+            # Out of order: arrays are sorted on the way in.
+            "arrays": (stamps[[2, 0, 3, 1]], np.array([3.0, 1.0, 4.0, 2.0])),
+        },
+    )
+    backend.finish_run(run_id)
+    records = {r.label: r for r in backend.records(study, run_id)}
+    assert records["arrays"].rows == records["rows"].rows
+    assert records["arrays"].rows[0] == (T0.replace(tzinfo=UTC), 1.0)
+
+
+@pytest.mark.parametrize(
+    ("values", "match"),
+    [
+        ([1.0, float("nan")], "without a value"),
+        ([1.0, float("inf")], "infinite"),
+    ],
+)
+def test_arrays_are_checked_like_rows(backend, study, values, match):
+    import numpy as np
+
+    backend.declare(study, "v", role="output", kind="timeseries")
+    run_id = backend.start_run(study, {})
+    series = (np.array(hours(2), dtype="datetime64[us]"), np.array(values))
+    with pytest.raises(StorageError, match=match):
+        backend.record_many(run_id, {"v": series})
+
+
 def test_record_many_refuses_an_undeclared_label(backend, study):
     backend.declare(study, "x", role="output", kind="scalar")
     run_id = backend.start_run(study, {})

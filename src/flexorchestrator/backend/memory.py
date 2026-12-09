@@ -25,8 +25,13 @@ from flexorchestrator.backend.base import (
     Row,
     Run,
     RunStatus,
+    Series,
     Variable,
     VariableKind,
+    checked_series,
+    is_series,
+    series_from_records,
+    series_to_rows,
     to_utc,
 )
 from flexorchestrator.backend.streams import LocalStreams
@@ -156,6 +161,9 @@ class MemoryBackend:
 
     def _value(self, label: str, kind: VariableKind, value: Any) -> Record:
         """Check a value against its kind and return it as a Record."""
+        if kind == "timeseries" and is_series(value):
+            rows = series_to_rows(checked_series(label, value))
+            return Record(label, "timeseries", rows=rows)
         if kind == "timeseries":
             rows = sorted(((to_utc(when), v) for when, v in value), key=lambda r: r[0])
             if any(v is None for _, v in rows):
@@ -270,6 +278,12 @@ class MemoryBackend:
         return [
             r for r in entry.records.values() if labels is None or r.label in labels
         ]
+
+    def series(
+        self, study: str, run_id: str, labels: Sequence[str]
+    ) -> dict[str, Series]:
+        """Return a run's timeseries ``labels`` as arrays (see ``Series``)."""
+        return series_from_records(self, study, run_id, labels)
 
     # The general store (see :mod:`flexorchestrator.backend.streams`).
 

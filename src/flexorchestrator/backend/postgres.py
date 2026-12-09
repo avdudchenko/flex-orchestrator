@@ -48,6 +48,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
+import numpy as np
 import polars as pl
 import psycopg
 from psycopg import sql
@@ -64,8 +65,13 @@ from flexorchestrator.backend.base import (
     Row,
     Run,
     RunStatus,
+    Series,
     Variable,
     VariableKind,
+    checked_series,
+    is_series,
+    rows_to_series,
+    series_to_rows,
     to_utc,
 )
 from flexorchestrator.backend.streams import local_ref, overlap_error, parse_ref
@@ -384,7 +390,7 @@ class PostgresBackend:
             )
             placed = dict(cur.fetchall())
             samples = [
-                (declared[label][0], _samples(label, value))
+                (declared[label][0], _sample_arrays(label, value))
                 for label, value in values.items()
                 if declared[label][1] == "timeseries"
             ]
@@ -394,16 +400,14 @@ class PostgresBackend:
                     "DELETE FROM sample WHERE run_pk = %s AND variable_id = ANY(%s)",
                     (run_pk, [variable_id for variable_id, _ in samples]),
                 )
-                _copy(
+                _copy_series(
                     cur,
                     "COPY sample (run_pk, variable_id, t, v)"
                     " FROM STDIN (FORMAT BINARY)",
-                    ["int8", "int4", "timestamptz", "float8"],
-                    (
-                        (run_pk, variable_id, when, value)
-                        for variable_id, series in samples
-                        for when, value in series
-                    ),
+                    [
+                        ((("i8", run_pk), ("i4", variable_id)), arrays)
+                        for variable_id, arrays in samples
+                    ],
                 )
 
     def extend_run(
@@ -441,7 +445,7 @@ class PostgresBackend:
             if missing:
                 raise StorageError(f"Variable {missing[0]!r} isn't declared.")
             series = {
-                label: _samples(label, values.get(label, []))
+                label: _sample_arrays(label, values.get(label, []))
                 for label in labels
                 if declared[label][1] == "timeseries"
             }
@@ -472,20 +476,18 @@ class PostgresBackend:
                         " AND t = ANY(%s)",
                         (run_pk, declared[label][0], [to_utc(t) for t in stamps]),
                     )
-            if any(series.values()):
+            if any(len(stamps) for stamps, _ in series.values()):
                 cur.execute(
                     "CREATE TEMP TABLE incoming (variable_id int, t timestamptz,"
                     " v float8) ON COMMIT DROP"
                 )
-                _copy(
+                _copy_series(
                     cur,
                     "COPY incoming (variable_id, t, v) FROM STDIN (FORMAT BINARY)",
-                    ["int4", "timestamptz", "float8"],
-                    (
-                        (declared[label][0], when, value)
-                        for label, rows in series.items()
-                        for when, value in rows
-                    ),
+                    [
+                        ((("i4", declared[label][0]),), arrays)
+                        for label, arrays in series.items()
+                    ],
                 )
                 cur.execute(
                     "INSERT INTO sample (run_pk, variable_id, t, v)"
@@ -591,37 +593,58 @@ class PostgresBackend:
             StorageError: If the study has no such run.
         """
         with self._cursor() as cur:
-            cur.execute(
-                "SELECT r.id FROM run r JOIN study s ON s.id = r.study_id"
-                " WHERE s.name = %s AND r.run_id = %s",
-                (study, run_id),
-            )
-            row = cur.fetchone()
-            if row is None:
-                raise StorageError(f"Study {study!r} has no run {run_id!r}.")
+            run_pk = self._run_pk(cur, study, run_id)
             query = (
                 "SELECT v.id, v.label, v.kind, rec.value, rec.name, rec.data"
                 " FROM record rec JOIN variable v ON v.id = rec.variable_id"
                 " WHERE rec.run_pk = %s"
             )
-            params: list[Any] = [row[0]]
+            params: list[Any] = [run_pk]
             if labels is not None:
                 query += " AND v.label = ANY(%s)"
                 params.append(list(labels))
             cur.execute(query + " ORDER BY rec.n", params)
             found = cur.fetchall()
-            series = [vid for vid, _, kind, *_ in found if kind == "timeseries"]
-            rows: dict[int, list[Row]] = {vid: [] for vid in series}
-            if series:
-                cur.execute(
-                    "SELECT variable_id, t, v FROM sample WHERE run_pk = %s"
-                    " AND variable_id = ANY(%s) ORDER BY variable_id, t",
-                    (row[0], series),
-                    binary=True,
-                )
-                for vid, when, value in cur:
-                    rows[vid].append((when, value))
+            ids = [vid for vid, _, kind, *_ in found if kind == "timeseries"]
+            arrays = _sample_series(cur, run_pk, ids)
+        rows = {vid: series_to_rows(arrays[vid]) for vid in ids}
         return [_record(item, rows) for item in found]
+
+    def series(
+        self, study: str, run_id: str, labels: Sequence[str]
+    ) -> dict[str, Series]:
+        """Return a run's timeseries ``labels`` as arrays (see ``Series``).
+
+        Each variable's samples come packed in one row and are decoded with
+        numpy, with no Python object per sample.
+
+        Raises:
+            StorageError: If the study has no such run.
+        """
+        with self._cursor() as cur:
+            run_pk = self._run_pk(cur, study, run_id)
+            cur.execute(
+                "SELECT v.id, v.label FROM record rec"
+                " JOIN variable v ON v.id = rec.variable_id"
+                " WHERE rec.run_pk = %s AND v.kind = 'timeseries'"
+                " AND v.label = ANY(%s)",
+                (run_pk, list(labels)),
+            )
+            ids = dict(cur.fetchall())
+            arrays = _sample_series(cur, run_pk, list(ids))
+        return {label: arrays[vid] for vid, label in ids.items()}
+
+    @staticmethod
+    def _run_pk(cur: Any, study: str, run_id: str) -> int:
+        cur.execute(
+            "SELECT r.id FROM run r JOIN study s ON s.id = r.study_id"
+            " WHERE s.name = %s AND r.run_id = %s",
+            (study, run_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            raise StorageError(f"Study {study!r} has no run {run_id!r}.")
+        return int(row[0])
 
     # The general store.
 
@@ -1173,6 +1196,86 @@ def _compress(conn: psycopg.Connection, schema: str, after: str) -> None:
         )
     except psycopg.errors.InvalidParameterValue as exc:
         raise StorageError(f"compress_after={after!r}: {exc}") from None
+
+
+_PG_EPOCH_US = 946_684_800_000_000
+"""2000-01-01, Postgres' timestamp epoch, in Unix microseconds."""
+
+
+def _sample_series(cur: Any, run_pk: int, ids: list[int]) -> dict[int, Series]:
+    """Read the samples of variables ``ids`` as arrays.
+
+    The server packs each variable's samples into two ``bytea``: its stamps
+    (``timestamptz_send``, big-endian microseconds since 2000) and its values
+    (``float8send``), so a column of any length is one row, decoded by numpy
+    with no Python object per sample. One ``bytea`` holds up to 1 GB, about
+    130 million samples.
+    """
+    found: dict[int, Series] = {
+        vid: (np.array([], dtype="datetime64[us]"), np.array([], dtype="float64"))
+        for vid in ids
+    }
+    if not ids:
+        return found
+    cur.execute(
+        "SELECT variable_id,"
+        " string_agg(timestamptz_send(t), ''::bytea ORDER BY t),"
+        " string_agg(float8send(v), ''::bytea ORDER BY t)"
+        " FROM sample WHERE run_pk = %s AND variable_id = ANY(%s)"
+        " GROUP BY variable_id",
+        (run_pk, ids),
+        binary=True,
+    )
+    for vid, stamps, values in cur.fetchall():
+        micros = np.frombuffer(stamps, dtype=">i8").astype("int64") + _PG_EPOCH_US
+        found[vid] = (
+            micros.astype("datetime64[us]"),
+            np.frombuffer(values, dtype=">f8").astype("float64"),
+        )
+    return found
+
+
+_COPY_HEADER = b"PGCOPY\n\xff\r\n\x00" + bytes(8)
+"""Binary COPY's signature, then no flags and no header extension."""
+
+
+def _copy_series(
+    cur: psycopg.Cursor,
+    statement: str,
+    parts: Sequence[tuple[tuple[tuple[str, int], ...], Series]],
+) -> None:
+    """Binary-COPY samples, built with numpy rather than a row at a time.
+
+    Each part is ``(keys, (stamps, values))``: its rows are the ``keys``
+    (``("i8", run_pk)``, ``("i4", variable_id)``, ...) then a stamp and a
+    value. Every field is a fixed size, so a part's rows are one structured
+    array, written as its bytes.
+    """
+    with cur.copy(statement) as copy:
+        copy.write(_COPY_HEADER)
+        for keys, (stamps, values) in parts:
+            fields = [("fields", ">i2")]
+            for i, (kind, _) in enumerate(keys):
+                fields += [(f"size{i}", ">i4"), (f"key{i}", ">" + kind)]
+            fields += [("t_size", ">i4"), ("t", ">i8"), ("v_size", ">i4"), ("v", ">f8")]
+            rows = np.empty(len(stamps), dtype=fields)
+            rows["fields"] = len(keys) + 2
+            for i, (kind, key) in enumerate(keys):
+                rows[f"size{i}"] = int(kind[1:])
+                rows[f"key{i}"] = key
+            rows["t_size"] = 8
+            rows["t"] = stamps.astype("datetime64[us]").astype("int64") - _PG_EPOCH_US
+            rows["v_size"] = 8
+            rows["v"] = values
+            copy.write(rows.tobytes())
+        copy.write(b"\xff\xff")
+
+
+def _sample_arrays(label: str, value: Any) -> Series:
+    """Check a timeseries' rows or ``Series``; return them as arrays."""
+    if is_series(value):
+        return checked_series(label, value)
+    return rows_to_series(_samples(label, value))
 
 
 def _copy(cur: psycopg.Cursor, statement: str, types: list[str], rows: Any) -> None:

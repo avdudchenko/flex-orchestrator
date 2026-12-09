@@ -9,7 +9,12 @@ Each backend gets the same workload, through ``Orchestrator``:
 - append: 10 appends of one day (288 rows) to that dataset, then an append
   of the same day again (all ``overlap="keep"`` skips);
 - live: ``--streams`` general-store streams (100) each getting 10 batches of
-  1,000 samples, then one batch sent again (all skipped).
+  1,000 samples, then one batch sent again (all skipped);
+- flagged: a SignalFrame of 36 columns × 105,120 rows, 30 of them with sparse
+  quality flags and some missing values, stored as a SignalFrame and as a
+  pandas DataFrame, then read back whole and 8 columns at a time.
+
+``--cases flagged`` runs only the flagged case (no fill).
 
 The backends:
 
@@ -25,6 +30,7 @@ Synthetic data only. Run it with::
 
     python benchmarking/bench_backends.py [--backends files postgres]
                                           [--acquirium] [--fill 30]
+                                          [--cases all|flagged]
 """
 
 import argparse
@@ -35,6 +41,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import flexsignal as fs
 import numpy as np
 import pandas as pd
 
@@ -59,6 +66,47 @@ def units(df):
     return {c: UNIT for c in df.columns if c != "time"}
 
 
+def flagged_signal(columns=36, rows=105_120, flagged=30, seed=0):
+    """Return a SignalFrame with sparse flags and gaps: a year at five minutes."""
+    rng = np.random.default_rng(seed)
+    index = pd.date_range(START, periods=rows, freq="5min", name="time")
+    values = pd.DataFrame(
+        {f"c{c}": rng.random(rows) for c in range(columns)}, index=index
+    )
+    values = values.mask(rng.random(values.shape) < 0.005)
+    flags = pd.DataFrame(
+        np.where(values.isna(), int(fs.Flag.MISSING), 0).astype(np.uint16),
+        index=index,
+        columns=values.columns,
+    )
+    for c in range(flagged):
+        rows_out = rng.random(rows) < 0.01
+        flags.iloc[rows_out, c] |= int(fs.Flag.OUT_OF_RANGE)
+    meta = {c: {"units": UNIT} for c in values.columns}
+    return fs.SignalFrame(values, flags, meta)
+
+
+def flagged(orch, clock):
+    """Store a flagged 36 × 105,120 SignalFrame two ways, and read it back."""
+    signal = flagged_signal()
+    shape = f"{signal.values.shape[1]}×{len(signal.values):,}"
+    clock(f"flagged store SignalFrame {shape}", orch.store_data, "flagged", signal)
+    table = signal.values.reset_index()
+    clock(
+        f"flagged store pandas {shape}",
+        orch.store_data,
+        "plain",
+        table,
+        units(table),
+        time_column="time",
+    )
+    back = clock(f"flagged read {shape}", orch.get_data, "flagged")
+    assert back.equals(signal), "the flagged dataset didn't round-trip"
+    some = [f"c{c}" for c in range(0, 36, 5)][:8]
+    back = clock("flagged read 8 columns", orch.get_data, "flagged", columns=some)
+    assert len(back.values.columns) == 8
+
+
 class Clock:
     """Collect ``{step: seconds}``."""
 
@@ -74,9 +122,13 @@ class Clock:
         return out
 
 
-def workload(orch, fill, streams):
+def workload(orch, fill, streams, cases="all"):
     """Run the workload on ``orch``; return ``{step: seconds}``."""
     clock = Clock()
+    if cases == "flagged":
+        orch.create_study("bench")
+        flagged(orch, clock)
+        return clock.times
     wide = frame(20, 4_380, "2h")
 
     def fill_store():
@@ -168,6 +220,7 @@ def workload(orch, fill, streams):
     assert since == batches[-1]["time"].iloc[-1].to_pydatetime()
     back = clock("live read one stream", orch.get_data, source="live", streams=["c0"])
     assert len(back) == 10_000
+    flagged(orch, clock)
     return clock.times
 
 
@@ -178,7 +231,7 @@ def on_files(args):
         from flexorchestrator.backend import FileBackend
 
         with Orchestrator(FileBackend(folder)) as orch:
-            return workload(orch, args.fill, args.streams)
+            return workload(orch, args.fill, args.streams, args.cases)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -199,7 +252,7 @@ def on_postgres(args):
     try:
         print(f"  postgres: TimescaleDB {backend.timescale or 'not installed'}")
         with Orchestrator(backend) as orch:
-            return workload(orch, args.fill, args.streams)
+            return workload(orch, args.fill, args.streams, args.cases)
     finally:
         backend.drop_schema()
         backend.close()
@@ -212,7 +265,7 @@ def on_acquirium(args):
     folder = tempfile.mkdtemp(prefix="flexorch_bench_aq_")
     try:
         with Orchestrator(data_dir=folder) as orch:
-            return workload(orch, args.fill, args.streams)
+            return workload(orch, args.fill, args.streams, args.cases)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -224,6 +277,7 @@ def main():
     parser.add_argument("--acquirium", action="store_true")
     parser.add_argument("--fill", type=int, default=30)
     parser.add_argument("--streams", type=int, default=100)
+    parser.add_argument("--cases", choices=["all", "flagged"], default="all")
     args = parser.parse_args()
     run = {"files": on_files, "postgres": on_postgres, "acquirium": on_acquirium}
     names = args.backends + (["acquirium"] if args.acquirium else [])

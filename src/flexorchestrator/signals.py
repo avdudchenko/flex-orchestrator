@@ -83,14 +83,8 @@ def as_signal(
             raise TypeError("A SignalFrame has its time index; drop time_column=.")
         signal = df
     else:
-        timestamps, columns = frames.to_columns(df, time_column)
-        values = pd.DataFrame(
-            {
-                c: np.array([math.nan if v is None else v for v in vs], dtype="float64")
-                for c, vs in columns.items()
-            },
-            index=pd.DatetimeIndex(timestamps),
-        )
+        index, columns = frames.to_arrays(df, time_column)
+        values = pd.DataFrame(columns, index=index)
         with reraised(StorageError):
             signal = SignalFrame(values)
     reserved = [c for c in signal.columns if c.endswith(FLAGS_SUFFIX)]

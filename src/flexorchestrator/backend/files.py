@@ -61,8 +61,13 @@ from flexorchestrator.backend.base import (
     Row,
     Run,
     RunStatus,
+    Series,
     Variable,
     VariableKind,
+    checked_series,
+    is_series,
+    polars_series,
+    series_to_rows,
     to_utc,
 )
 from flexorchestrator.backend.streams import LocalStreams
@@ -261,7 +266,8 @@ class FileBackend:
                 rows = _read(folder, before).rows if before else []
                 gone = {to_utc(when) for when in drop.get(label, ())}
                 merged = {t: v for t, v in rows if t not in gone}
-                merged.update(_checked(label, "timeseries", values.get(label, [])))
+                new = _checked(label, "timeseries", values.get(label, []))
+                merged.update(series_to_rows(new) if is_series(new) else new)
                 ready[label] = ("timeseries", sorted(merged.items(), key=_first))
             for label, (kind, value) in ready.items():
                 self._put(entry, label, kind, value)
@@ -273,7 +279,18 @@ class FileBackend:
         n = found["n"] if found else len(entry.records)
         item: dict[str, Any] = {"label": label, "kind": kind, "n": n}
         target = self._run_dir(entry) / f"{n}.parquet"
-        if kind == "timeseries":
+        if kind == "timeseries" and is_series(value):
+            # Arrays straight into the frame: no Python object per sample.
+            stamps, values = value
+            frame = pl.DataFrame(
+                {
+                    "time": pl.Series(stamps).dt.replace_time_zone("UTC"),
+                    "value": pl.Series(values),
+                },
+                schema=_TIMESERIES,
+            )
+            _atomic(target, frame.write_parquet)
+        elif kind == "timeseries":
             times, values = zip(*value, strict=True) if value else ((), ())
             frame = pl.DataFrame(
                 {"time": list(times), "value": list(values)},
@@ -370,6 +387,24 @@ class FileBackend:
             for item in sorted(entry.records.values(), key=lambda i: i["n"])
             if labels is None or item["label"] in labels
         ]
+
+    def series(
+        self, study: str, run_id: str, labels: Sequence[str]
+    ) -> dict[str, Series]:
+        """Return a run's timeseries ``labels`` as arrays (see ``Series``).
+
+        Each is read from its Parquet file straight into arrays.
+        """
+        entry = self._runs.get(run_id)
+        if entry is None or entry.study != study:
+            raise StorageError(f"Study {study!r} has no run {run_id!r}.")
+        folder = self._run_dir(entry)
+        wanted = set(labels)
+        return {
+            item["label"]: _series(folder, item["n"])
+            for item in entry.records.values()
+            if item["label"] in wanted and item["kind"] == "timeseries"
+        }
 
     # The general store (see :mod:`flexorchestrator.backend.streams`).
 
@@ -577,6 +612,8 @@ def _checked(label: str, kind: VariableKind, value: Any) -> Any:
             a polars DataFrame, a file that isn't a FileValue, or a value that
             isn't JSON (NaN included).
     """
+    if kind == "timeseries" and is_series(value):
+        return checked_series(label, value)
     if kind == "timeseries":
         rows = sorted(((to_utc(when), v) for when, v in value), key=_first)
         for _, v in rows:
@@ -634,15 +671,15 @@ def _remove(folder: Path) -> None:
     shutil.rmtree(trash, ignore_errors=True)  # what's left goes on the next open
 
 
+def _series(folder: Path, n: int) -> Series:
+    frame = pl.read_parquet(folder / f"{n}.parquet")
+    return polars_series(frame["time"], frame["value"])
+
+
 def _read(folder: Path, item: Mapping[str, Any]) -> Record:
     label, kind, n = item["label"], item["kind"], item["n"]
     if kind == "timeseries":
-        frame = pl.read_parquet(folder / f"{n}.parquet")
-        rows = [
-            (when.astimezone(UTC), value)
-            for when, value in zip(frame["time"], frame["value"], strict=True)
-        ]
-        return Record(label, kind, rows=rows)
+        return Record(label, kind, rows=series_to_rows(_series(folder, n)))
     if kind == "table":
         return Record(label, kind, pl.read_parquet(folder / f"{n}.parquet"))
     if kind == "file":

@@ -14,6 +14,10 @@ Acquirium and the same contract tests run against both:
 - a **table** variable records a whole polars DataFrame (Acquirium stores it
   as Parquet), and a timeseries sample always has a value: a missing value is
   no sample;
+- a **timeseries** is recorded as rows (:data:`Row`) or, much faster for long
+  series, as a :data:`Series` of two arrays; either reads back as rows from
+  ``StorageBackend.records`` and as arrays from
+  ``StorageBackend.series``;
 - a **file** variable records a :class:`FileValue`, bytes with a file name
   (an Acquirium artifact, stored once per content hash).
 
@@ -27,6 +31,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
+import numpy as np
+import pandas as pd
+
 from flexorchestrator.errors import StorageError
 
 Role = Literal["input", "output"]
@@ -37,6 +44,10 @@ Overlap = Literal["keep", "replace", "error"]
 OVERLAPS = ("keep", "replace", "error")
 Row = tuple[datetime, float]
 """One timeseries sample, ``(timestamp, value)``."""
+
+Series = tuple[np.ndarray, np.ndarray]
+"""A timeseries as arrays, ``(stamps, values)``, in time order: the stamps are
+``datetime64[us]`` in UTC (without a time zone), the values ``float64``."""
 
 
 @dataclass(frozen=True)
@@ -248,6 +259,28 @@ class StorageBackend(Protocol):
             labels: Only these labels; a backend then reads only their data.
         """
 
+    def series(
+        self, study: str, run_id: str, labels: Sequence[str]
+    ) -> dict[str, Series]:
+        """Return a run's timeseries ``labels`` as arrays, for fast reads.
+
+        The samples are the same as :meth:`records` gives, without a Python
+        object per sample. ``series_from_records`` does it for a backend
+        with no faster way.
+
+        Args:
+            study: The study.
+            run_id: The run.
+            labels: The timeseries to read; one the run didn't record, or that
+                isn't a timeseries, is left out.
+
+        Returns:
+            ``{label: (stamps, values)}``; see ``Series``.
+
+        Raises:
+            StorageError: If the study has no such run.
+        """
+
 
 STREAM_FIELDS = (
     "source_id",
@@ -374,6 +407,9 @@ def to_utc(when: Any) -> datetime:
         >>> to_utc(datetime(2025, 7, 8)).isoformat()
         '2025-07-08T00:00:00+00:00'
     """
+    # Already UTC: what pandas gives for a UTC index, so the usual case.
+    if type(when) is datetime and when.tzinfo is UTC:
+        return when
     if hasattr(when, "to_pydatetime"):
         when = when.to_pydatetime()
     if not isinstance(when, datetime):
@@ -426,6 +462,142 @@ def align(
         column: [by_column.get(column, {}).get(when) for when in timestamps]
         for column in columns
     }
+
+
+_NO_STAMPS = np.array([], dtype="datetime64[us]")
+
+
+def rows_to_series(rows: Sequence[Row]) -> Series:
+    """Return samples as a :data:`Series`; naive stamps are taken as UTC.
+
+    Example:
+        >>> stamps, values = rows_to_series([(datetime(2025, 1, 1, tzinfo=UTC), 1.0)])
+        >>> str(stamps[0]), values.tolist()
+        ('2025-01-01T00:00:00.000000', [1.0])
+    """
+    if not rows:
+        return _NO_STAMPS, np.array([], dtype="float64")
+    when, values = zip(*rows, strict=True)
+    stamps = pd.DatetimeIndex(when)
+    if stamps.tz is not None:
+        stamps = stamps.tz_convert("UTC").tz_localize(None)
+    return stamps.as_unit("us").to_numpy(), np.array(values, dtype="float64")
+
+
+def is_series(value: Any) -> bool:
+    """Whether a timeseries value is a :data:`Series` (two arrays), not rows."""
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and all(isinstance(part, np.ndarray) for part in value)
+    )
+
+
+def checked_series(label: str, series: Series) -> Series:
+    """Check a :data:`Series` to store; return it in time order.
+
+    A stamp given twice keeps its last value, as rows written to Postgres do.
+
+    Raises:
+        StorageError: If the stamps aren't datetimes, the two arrays differ in
+            length, or a value is missing (NaN) or infinite.
+    """
+    stamps, values = series
+    if stamps.dtype.kind != "M":
+        raise StorageError(f"Timeseries {label!r} needs datetime64 stamps.")
+    if len(stamps) != len(values):
+        raise StorageError(f"Timeseries {label!r} has more stamps than values.")
+    if np.isnat(stamps).any():
+        raise StorageError(f"Timeseries {label!r} has a missing timestamp.")
+    try:
+        values = values.astype("float64")
+    except (TypeError, ValueError):
+        raise StorageError(
+            f"Timeseries {label!r} has a value that isn't a number."
+        ) from None
+    if np.isnan(values).any():
+        raise StorageError(f"Timeseries {label!r} has a row without a value.")
+    if np.isinf(values).any():
+        raise StorageError(f"Can't store an infinite value in timeseries {label!r}.")
+    stamps = stamps.astype("datetime64[us]")
+    if not len(stamps):
+        return stamps, values
+    order = np.argsort(stamps, kind="stable")
+    stamps, values = stamps[order], values[order]
+    last = np.append(stamps[1:] != stamps[:-1], True)
+    return stamps[last], values[last]
+
+
+def series_to_rows(series: Series) -> list[Row]:
+    """Return a :data:`Series` as samples, with timezone-aware UTC stamps."""
+    stamps, values = series
+    when = pd.DatetimeIndex(stamps).tz_localize("UTC").to_pydatetime()
+    return list(zip(when.tolist(), values.tolist(), strict=True))
+
+
+def polars_series(stamps: Any, values: Any) -> Series:
+    """Return a polars Datetime column and a numeric column as a :data:`Series`.
+
+    A column with a time zone is converted to UTC; one without is taken as UTC.
+    """
+    import polars as pl
+
+    if getattr(stamps.dtype, "time_zone", None) is not None:
+        stamps = stamps.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+    stamps = stamps.cast(pl.Datetime("us")).to_numpy()
+    return stamps, values.cast(pl.Float64).to_numpy()
+
+
+def series_from_records(
+    backend: "StorageBackend", study: str, run_id: str, labels: Sequence[str]
+) -> dict[str, Series]:
+    """``StorageBackend.series`` from ``StorageBackend.records``."""
+    return {
+        r.label: rows_to_series(r.rows or [])
+        for r in backend.records(study, run_id, labels=labels)
+        if r.kind == "timeseries"
+    }
+
+
+def read_series(
+    backend: Any, study: str, run_id: str, labels: Sequence[str]
+) -> dict[str, Series]:
+    """Call ``backend.series``, or build it from records for a backend without."""
+    if hasattr(backend, "series"):
+        return backend.series(study, run_id, labels)
+    return series_from_records(backend, study, run_id, labels)
+
+
+def align_series(
+    by_column: Mapping[str, Series], columns: Sequence[str]
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Put columns of arrays on the sorted union of their stamps, as ``align`` does.
+
+    Args:
+        by_column: ``{column: (stamps, values)}``.
+        columns: The columns to return, in order; one missing from
+            ``by_column`` is all NaN.
+
+    Returns:
+        ``(stamps, {column: values})``, NaN where a column has no sample.
+
+    Example:
+        >>> t = np.array(["2025-01-01T01", "2025-01-01T02"], dtype="datetime64[us]")
+        >>> by = {"a": (t[1:], np.array([2.0])), "b": (t[:1], np.array([1.0]))}
+        >>> stamps, out = align_series(by, ["a", "b", "c"])
+        >>> out["a"].tolist(), out["b"].tolist(), out["c"].tolist()
+        ([nan, 2.0], [1.0, nan], [nan, nan])
+    """
+    parts = [stamps for stamps, _ in by_column.values()]
+    stamps = np.unique(np.concatenate(parts)) if parts else _NO_STAMPS
+    aligned = {}
+    for column in columns:
+        out = np.full(len(stamps), np.nan)
+        if column in by_column:
+            when, values = by_column[column]
+            out[np.searchsorted(stamps, when)] = values
+        aligned[column] = out
+    return stamps.astype("datetime64[us]"), aligned
 
 
 def qudt_key(uri: str) -> str:

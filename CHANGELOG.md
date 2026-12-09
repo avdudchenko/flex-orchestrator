@@ -179,6 +179,17 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
+- Reading and storing a dataset no longer does Python work per sample. A
+  year of five-minute data in 36 columns with quality flags reads back in
+  about 2 s instead of 90 s, and stores in 1–2 s on the files backend instead
+  of 20 s. Backends gain `series(study, run_id, labels)`, which returns each
+  timeseries as two numpy arrays: Postgres packs a column into one row on the
+  server, and files and Acquirium hand over their polars frames.
+  `record_many` takes a timeseries as those arrays (`backend.base.Series`)
+  as well as rows; Postgres writes them by binary COPY built with numpy.
+  `data.read` aligns columns and merges flags with numpy, and a pandas or
+  polars table converts by array (`frames.to_arrays`), so storing one costs
+  no more than storing a SignalFrame.
 - `Orchestrator()` with no arguments now keeps studies in a folder on disk,
   `.flexorch/files` (a `FileBackend`), instead of starting a managed
   Acquirium. Pass `data_dir=".flexorch"` (`--data-dir .flexorch`) for the

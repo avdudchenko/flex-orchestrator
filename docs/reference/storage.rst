@@ -14,6 +14,12 @@ Backends
 
 .. autodata:: flexorchestrator.backend.base.Row
 
+.. autodata:: flexorchestrator.backend.base.Series
+
+.. autofunction:: flexorchestrator.backend.base.series_from_records
+
+.. autofunction:: flexorchestrator.backend.base.align_series
+
 .. autodata:: flexorchestrator.backend.base.STREAM_FIELDS
 
 .. autodata:: flexorchestrator.backend.acquirium.BATCH_SAMPLES

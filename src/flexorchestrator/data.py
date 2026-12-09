@@ -51,7 +51,8 @@ from flexorchestrator.backend.base import (
     OVERLAPS,
     Overlap,
     StorageBackend,
-    align,
+    align_series,
+    read_series,
     recording,
     to_rows,
 )
@@ -163,10 +164,12 @@ def store(
         raise StorageError(
             f"Dataset {name!r}'s metadata or history isn't JSON ({exc})."
         ) from None
-    timestamps = list(signal.index.to_pydatetime())
-    values = signal.values
+    # Each column goes to the backend as arrays without its gaps (a Series):
+    # no Python object per sample.
+    index = signal.index
+    stamps = index.tz_convert("UTC").tz_localize(None).as_unit("us").to_numpy()
     columns = {
-        column: [None if math.isnan(v) else float(v) for v in values[column]]
+        column: signal.values[column].to_numpy(dtype="float64")
         for column in signal.columns
     }
     flag_rows = _flag_rows(signal)
@@ -210,18 +213,19 @@ def store(
         "columns": list(columns),
         "units": keys,
         "source_units": {column: units.get(column) for column in columns},
-        "rows": len(timestamps),
-        "start": min(timestamps).isoformat(),
-        "end": max(timestamps).isoformat(),
+        "rows": len(index),
+        "start": index.min().to_pydatetime().isoformat(),
+        "end": index.max().to_pydatetime().isoformat(),
         "flags": flagged,
         "signal": {"streams": meta, "history": history},
     }
     values: dict[str, Any] = {MANIFEST: manifest}
     for column, column_values in columns.items():
-        values[column_label(name, column)] = to_rows(timestamps, column_values)
+        held = ~np.isnan(column_values)
+        values[column_label(name, column)] = (stamps[held], column_values[held])
     for column, rows in flag_rows.items():
-        bits = [float(b) for b in signal.flags[column].to_numpy()[rows]]
-        values[flags_label(name, column)] = to_rows([timestamps[i] for i in rows], bits)
+        bits = signal.flags[column].to_numpy()[rows].astype("float64")
+        values[flags_label(name, column)] = (stamps[rows], bits)
     # One call: Acquirium records every column in as few requests as it can.
     with recording(backend, study, metadata) as run_id:
         backend.record_many(run_id, values)
@@ -229,7 +233,7 @@ def store(
         name,
         run_id,
         list(columns),
-        len(timestamps),
+        len(index),
         keys,
         flagged,
         {column: units.get(column) for column in columns},
@@ -525,34 +529,24 @@ def read(
     flagged = [c for c in info.get("flags", []) if c in wanted]
     labels = {column_label(name, c): c for c in wanted}
     labels.update({flags_label(name, c): c + FLAGS_SUFFIX for c in flagged})
+    # Arrays all the way: no Python object per sample (a year of five-minute
+    # data is 105,120 rows a column).
     by_column = {
-        labels[r.label]: dict(r.rows or [])
-        for r in backend.records(study, run_id, labels=list(labels))
+        labels[label]: arrays
+        for label, arrays in read_series(backend, study, run_id, list(labels)).items()
     }
-    timestamps, aligned = align(by_column, list(labels.values()))
-    index = pd.DatetimeIndex(timestamps, name="time")
-    values = pd.DataFrame(
-        {
-            c: np.array([math.nan if v is None else v for v in aligned[c]])
-            for c in wanted
-        },
-        index=index,
-        dtype="float64",
-    )
-    flags = pd.DataFrame(
-        np.where(values.isna().to_numpy(), int(Flag.MISSING), 0).astype(FLAG_DTYPE),
-        index=index,
-        columns=wanted,
-    )
+    stamps, aligned = align_series(by_column, list(labels.values()))
+    index = pd.DatetimeIndex(stamps).tz_localize("UTC").rename("time")
+    values = pd.DataFrame({c: aligned[c] for c in wanted}, index=index)
+    # A gap is MISSING; a stored flag, where there is one, wins.
+    bits = np.where(np.isnan(values.to_numpy()), int(Flag.MISSING), 0)
     for column in flagged:
         stored_bits = aligned[column + FLAGS_SUFFIX]
-        flags[column] = np.array(
-            [
-                int(round(b)) if b is not None else int(flags[column].iloc[i])
-                for i, b in enumerate(stored_bits)
-            ],
-            dtype=FLAG_DTYPE,
+        i = wanted.index(column)
+        bits[:, i] = np.where(
+            np.isnan(stored_bits), bits[:, i], np.rint(np.nan_to_num(stored_bits))
         )
+    flags = pd.DataFrame(bits.astype(FLAG_DTYPE), index=index, columns=wanted)
     signal = info.get("signal") or {}
     streams = signal.get("streams") or {}
     keys, texts = info.get("units", {}), info.get("source_units", {})
