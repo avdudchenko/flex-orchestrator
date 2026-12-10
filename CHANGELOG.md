@@ -179,6 +179,9 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
+- `orch.delete_study(name)` on a study that doesn't exist no longer raises
+  `StudyNotFoundError`: it warns that there was nothing to delete and returns
+  `False` (`True` when it deleted the study).
 - Reading and storing a dataset no longer does Python work per sample. A
   year of five-minute data in 36 columns with quality flags reads back in
   about 2 s instead of 90 s, and stores in 1–2 s on the files backend instead

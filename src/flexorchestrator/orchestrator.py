@@ -667,7 +667,7 @@ class Orchestrator:
         """
         return self.registry.register(name, **hooks)
 
-    def delete_study(self, name: str) -> None:
+    def delete_study(self, name: str) -> bool:
         """Delete a study and everything stored in it, for good.
 
         Deletes the study and its ledgers (results, datasets, specs and fits)
@@ -675,14 +675,22 @@ class Orchestrator:
         selected study, none is selected afterwards, here and on the
         orchestrator a study handle came from; other handles to it then fail.
 
+        A study that doesn't exist is nothing to delete: a warning says so,
+        and nothing changes.
+
+        Returns:
+            Whether the study existed and was deleted.
+
         Raises:
             StorageError: If deletion is turned off, or a run in the study is
                 still running (then nothing is deleted).
-            StudyNotFoundError: If the study doesn't exist.
         """
         self._check_delete("delete a study")
         if not self.backend.has_study(name):
-            raise StudyNotFoundError(f"There is no study {name!r}.")
+            warnings.warn(
+                f"There is no study {name!r}; nothing was deleted.", stacklevel=2
+            )
+            return False
         with self._lock(name):
             ledgers = [self._ledger(name, ledger) for ledger in _ledger_names()]
             present = [ledger for ledger in ledgers if self.backend.has_study(ledger)]
@@ -701,6 +709,7 @@ class Orchestrator:
         for orch in {id(self): self, id(self._root): self._root}.values():
             if orch._study == name:
                 orch._study = None
+        return True
 
     def delete(self, kind: str, tag: str) -> int:
         """Delete a stored item, for good: every run with this kind and tag.
